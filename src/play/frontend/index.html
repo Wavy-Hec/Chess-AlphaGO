@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chess-AlphaGO — Play the Agent</title>
+  <link rel="stylesheet"
+        href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css"
+        integrity="sha384-q94+BZtLrkL1/ohfjR8c6L+A6qzNH9R2hBLwyoAfu3i/WCvQjzL2RQJ3uNHDISdU"
+        crossorigin="anonymous" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <h1>Chess-AlphaGO</h1>
+    <p class="subtitle">Play full 8×8 chess against the AlphaZero agent.</p>
+
+    <div class="controls">
+      <label>You play:
+        <select id="color">
+          <option value="white" selected>White</option>
+          <option value="black">Black</option>
+        </select>
+      </label>
+      <label>Agent strength (MCTS):
+        <select id="sims">
+          <option value="0">Greedy (no search)</option>
+          <option value="32">32 sims</option>
+          <option value="64" selected>64 sims</option>
+          <option value="128">128 sims</option>
+          <option value="200">200 sims</option>
+          <option value="400">400 sims (slow)</option>
+        </select>
+      </label>
+      <button id="newGameBtn">New Game</button>
+      <button id="resignBtn" class="secondary">Resign</button>
+    </div>
+
+    <div id="board" class="board"></div>
+
+    <div id="status" class="status">Click “New Game” to start.</div>
+    <div id="moves" class="moves"></div>
+  </div>
+
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"
+          integrity="sha256-/JqT3SQfawRcv/BIHPThkBvs0OEvtFFmqPF/lYI/Cxo="
+          crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+  <script src="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"
+          integrity="sha384-8Vi8VHwn3vjQ9eUHUxex3JSN/NFqUg3QbPyX8kWyb93+8AC/pPWTzj+nHtbC5bxD"
+          crossorigin="anonymous"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

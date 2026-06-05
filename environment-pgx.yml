@@ -5,4 +5,21 @@ channels:
   - https://repo.anaconda.com/pkgs/r
 dependencies:
   - python=3.10
-prefix: /home/hector/anaconda3/envs/pgx
+  - pip
+  - pip:
+      # --- core RL / training stack (used by train.py, train_chess.py, agent.py) ---
+      # NOTE: this installs CPU JAX. On a GPU box, replace with the matching
+      # CUDA wheel, e.g.  jax[cuda12]  (see https://github.com/google/jax#installation)
+      - jax
+      - dm-haiku
+      - mctx
+      - optax
+      - pgx
+      - omegaconf
+      - pydantic
+      - wandb
+      # --- serving / play layer (src/play) ---
+      - fastapi
+      - "uvicorn[standard]"
+      # --- evaluation + encoding cross-check (python-chess); Stockfish binary is separate ---
+      - chess

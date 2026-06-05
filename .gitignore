@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# JAX / XLA compilation cache
+jax_cache/
+
+# Editor / OS
+.DS_Store
