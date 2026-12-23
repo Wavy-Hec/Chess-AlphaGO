@@ -14,7 +14,8 @@ dependencies:
       - dm-haiku
       - mctx
       - optax
-      - pgx
+      # pinned because src/play/board.py reads pgx's internal tables. After upgrading, run the tests.
+      - pgx==2.6.0
       - omegaconf
       - pydantic
       - wandb

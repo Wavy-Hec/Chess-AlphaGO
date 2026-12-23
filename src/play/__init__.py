@@ -1,11 +1,8 @@
-"""Human-vs-agent play layer for the Chess-AlphaGO project.
+"""Play chess against a network trained in this repo.
 
-Contains the inference/serving code that lets a human play full 8x8 chess
-against a trained AlphaZero agent:
-
-- chess_encoding: convert between pgx action indices and standard UCI/FEN.
-- agent:          load a checkpoint and pick the agent's move (greedy or MCTS).
-- game_session:   in-memory game state for the web backend.
-- server:         FastAPI app serving the API and the static frontend.
-- cli_play:       terminal play loop (no web).
+    board.py     pgx's rules, translated into normal chess notation
+    agent.py     loads a network, picks its move, and reports what it considered
+    game.py      one game between you and the network
+    server.py    the web server, and frontend/ is the page it serves
+    cli_play.py  the same game in the terminal
 """

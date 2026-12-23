@@ -1,131 +1,107 @@
-# Chess-AlphaGO: GPU-Accelerated AlphaZero-Style RL with Pgx
+# Chess-AlphaGO
 
-**Paper:** *Pgx: Hardware-Accelerated Parallel Game Simulators for Reinforcement Learning* (NeurIPS 2023)  
-**Pgx Codebase:** <https://github.com/sotetsuk/pgx>
+Play 5×5 chess against a network that learned by playing itself, and see what it was thinking.
 
-This project explores **GPU-accelerated reinforcement learning** using the Pgx framework for board games.  
-We focus on **Gardner chess** (a 5×5 mini-chess variant) and use the **official Pgx AlphaZero-style trainer** as our baseline, with small modifications to:
+After every reply the page shows two things: the move the network wanted at first glance, and the
+move it settled on after looking ahead. Sometimes they are the same. When they are not, you can
+put both on the board and see what it nearly did.
 
-- Run on **GPU** with JAX.
-- Train an **AlphaZero-style agent with MCTS** (Gumbel MuZero policy).
-- Log per-iteration timing and throughput to a CSV file.
-- Render the **final Gardner chess board** as an SVG image.
-
-The long-term goal is to compare **CPU vs GPU** performance and scaling behavior (batch size, simulations, steps/sec).
-
----
-
-## Background: Pgx and AlphaZero-Style Training
-
-Pgx provides **GPU-friendly board game environments** written in JAX, including Go, Chess, Shogi, and Gardner chess.  
-It supports batched, JIT-compiled rollouts, making it a natural fit for AlphaZero-style self-play with Monte Carlo Tree Search (MCTS).
-
-In this repository we:
-
-1. Use `pgx.make("gardner_chess")` to create a compact but non-trivial chess environment.
-2. Use the **PGx AlphaZero example network** (`AZNet` in `network.py`) implemented with **Haiku**.
-3. Run the original PGX **Gumbel MuZero / AlphaZero training loop** (`train.py`) with:
-   - Batched self-play on GPU.
-   - MCTS via `mctx.gumbel_muzero_policy`.
-   - Periodic evaluation vs the PGX baseline model.
-4. Add:
-   - **Timing CSV logs** per iteration.
-   - **Final SVG rendering** of a completed Gardner chess game.
-
----
-
-## Repository Structure
-
-```text
-Chess-AlphaGO/
-  README.md
-  environment-pgx.yml        # Conda environment (JAX + Pgx + Haiku + Optax + etc.)
-
-  src/
-    train.py                 # Gardner-chess AlphaZero trainer (5x5)
-    train_chess.py           # FULL 8x8 chess trainer (baseline removed, vs-random eval)
-    network.py               # AZNet definition used by both trainers
-
-    play/                    # Human-vs-agent play layer (full chess)
-      chess_encoding.py      # pgx action <-> UCI, state <-> FEN (verified vs python-chess)
-      agent.py               # load checkpoint, pick move (greedy or MCTS)
-      game_session.py        # in-memory web game sessions (pgx State = source of truth)
-      server.py              # FastAPI backend + serves the frontend
-      cli_play.py            # play in the terminal
-      frontend/              # chessboard.js + chess.js browser UI (no build step)
-
-    tests/
-      test_encoding.py       # action<->uci round-trips; legal-move set == python-chess
-      test_agent_smoke.py    # greedy + MCTS return legal moves; timing
-
-  # Output artifacts (created at runtime; not necessarily committed)
-  src/checkpoints/
-    chess_YYYYMMDDHHMMSS/
-      000000.ckpt            # Periodic model checkpoints (pickled dicts)
-      timing.csv             # Per-iteration timing / loss / throughput / eval winrate
-      chess_final.svg        # Final board rendering for a single game
-```
-
----
-
-## Play full 8×8 chess against the agent
-
-Self-play (`train_chess.py`) is how the agent *learns*; the `src/play/` layer is how
-*you* play the trained result. They are two phases of the same project, not
-alternatives.
-
-### Setup
+## Play
 
 ```bash
-conda env create -f environment-pgx.yml   # creates the "pgx" env (CPU JAX by default)
+conda env create -f environment-pgx.yml
 conda activate pgx
+cd src
+uvicorn play.server:app
 ```
 
-On a GPU box, replace `jax` in `environment-pgx.yml` with the matching CUDA wheel
-(e.g. `jax[cuda12]`) before creating the env — full-chess training needs a GPU.
+Then open <http://127.0.0.1:8000>. Click or drag a piece, or use the arrow keys and Enter.
 
-### Play in the terminal
+| To play | Run this from `src/` |
+|---|---|
+| the trained 5×5 network | `uvicorn play.server:app` |
+| a network you trained | `CHESS_CKPT=checkpoints/<run>/000400.ckpt uvicorn play.server:app` |
+| full 8×8 chess, untrained | `CHESS_BOARD=8 uvicorn play.server:app` |
+| in the terminal | `python -m play.cli_play` (add `--help` for the options) |
+
+The trained network is the 5×5 baseline [published with pgx](https://github.com/sotetsuk/pgx). It is
+the one to beat.
+
+## Why 5×5
+
+One GPU will not get you a strong full chess player. A 5×5 board is small enough to have a real
+chance, and 5×5 chess has something full chess does not: a known answer. It was
+[solved in 2013](https://arxiv.org/pdf/1307.7118), and with perfect play it is a draw.
+
+That makes a question you can test: **does a network that has only ever played itself find out that
+the game is a draw, and when?** The baseline gets close. Its first instinct about the opening
+position is that White is a little ahead (+0.13, where +1 is a win). After looking at 400 positions
+it says +0.02.
+
+## Train your own
 
 ```bash
 cd src
-python -m play.cli_play                          # untrained agent, you play White
-python -m play.cli_play --checkpoint checkpoints/chess_XX…/000050.ckpt --simulations 200
-python -m play.cli_play --color black            # play as Black
+python train.py              # 5x5, evaluated against the pgx baseline
+python train_chess.py        # full 8x8, evaluated against random moves
 ```
 
-Enter moves in UCI (`e2e4`, `e7e8q`, `e1g1` for castling). `moves`/`fen`/`quit` help.
+`train.py` logs to Weights & Biases. Put `WANDB_MODE=disabled` in front to run it without an account.
+On a GPU machine, replace `jax` in `environment-pgx.yml` with the matching build, such as
+`jax[cuda12]`, before you create the environment.
 
-### Play in the browser
-
-```bash
-cd src
-CHESS_CKPT=checkpoints/chess_XX…/000050.ckpt CHESS_SIMS=128 \
-    uvicorn play.server:app --host 127.0.0.1 --port 8000
-# then open http://127.0.0.1:8000/  (omit CHESS_CKPT to play an untrained agent)
-```
-
-The browser sends moves as UCI and renders the FEN the backend returns; the pgx
-state is always the source of truth (chess.js is only for the draggable board).
-
-### Train a full-chess model
+Each run writes a folder in `src/checkpoints/` with a checkpoint every few iterations, a `timing.csv`
+with speed and losses, and a picture of one final position. Settings go on the command line. This
+tiny run only checks that everything works, and takes a few minutes on a CPU:
 
 ```bash
-cd src
-python train_chess.py                            # single-GPU defaults
-# quick CPU smoke test (a few minutes, just checks the pipeline runs):
 python train_chess.py selfplay_batch_size=8 num_simulations=2 \
     max_num_steps=8 training_batch_size=8 max_num_iters=1 eval_interval=1
 ```
 
-**Compute reality:** full-chess AlphaZero is extremely expensive — a single-GPU run
-yields a network that plays *legal but weak* chess. The biggest practical strength
-lever is **inference-time MCTS**: pass a high `--simulations` / `CHESS_SIMS` (200–800)
-when playing. There is no pgx baseline for full chess, so `train_chess.py` evaluates
-against a random-legal-move opponent (and reports win-rate to `timing.csv`).
+Full chess is extremely expensive to learn. Expect legal but weak play from a single GPU, and give
+it more positions to look at per move when you play it.
 
-### Tests
+## How it fits together
+
+```text
+src/
+  train.py              5x5 trainer: self-play, search, learn, repeat
+  train_chess.py        the same for full chess
+  network.py            the network both trainers use
+  baselines/            the trained 5x5 network that comes with pgx
+
+  play/
+    board.py            pgx's rules, translated into normal chess notation
+    agent.py            loads a network, picks its move, and reports what it considered
+    game.py             one game between you and the network
+    server.py           lets the page talk to a game
+    cli_play.py         the same game in the terminal
+    frontend/           the page: board.js draws the board, app.js does the rest
+                        pieces.svg is the piece set
+
+  tests/                checked against python-chess, a separate implementation of the rules
+```
+
+The page knows no chess. It asks the server which moves are allowed and draws whatever comes back,
+so the rules live in exactly one place.
 
 ```bash
 cd src
-python tests/test_encoding.py        # encoding correctness vs python-chess
-python tests/test_agent_smoke.py     # agent returns legal moves (greedy + MCTS)
+python tests/test_board.py
+python tests/test_agent.py
+python tests/test_game.py
+```
+
+## Background
+
+[Pgx](https://github.com/sotetsuk/pgx) provides board games written in JAX, so thousands of games can
+run at once on a GPU (*Pgx: Hardware-Accelerated Parallel Game Simulators for Reinforcement Learning*,
+NeurIPS 2023). `train.py` is pgx's own AlphaZero-style example, which searches with Gumbel MuZero from
+[mctx](https://github.com/google-deepmind/mctx), with timing logs and a final picture added.
+`train_chess.py` adapts it to full chess.
+
+The other long-term goal here is to compare CPU and GPU performance, and how speed changes with batch
+size and the number of simulations. That is what the timing logs are for.
+
+The typeface is [Jost](https://indestructibletype.com/Jost.html), used under the SIL Open Font License.
