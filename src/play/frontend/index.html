@@ -1,54 +1,78 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Chess-AlphaGO — Play the Agent</title>
-  <link rel="stylesheet"
-        href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css"
-        integrity="sha384-q94+BZtLrkL1/ohfjR8c6L+A6qzNH9R2hBLwyoAfu3i/WCvQjzL2RQJ3uNHDISdU"
-        crossorigin="anonymous" />
-  <link rel="stylesheet" href="/style.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess-AlphaGO</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
-  <div class="app">
-    <h1>Chess-AlphaGO</h1>
-    <p class="subtitle">Play full 8×8 chess against the AlphaZero agent.</p>
+  <div id="board" class="board" role="group" aria-label="Chess board"></div>
 
-    <div class="controls">
-      <label>You play:
-        <select id="color">
-          <option value="white" selected>White</option>
-          <option value="black">Black</option>
-        </select>
-      </label>
-      <label>Agent strength (MCTS):
-        <select id="sims">
-          <option value="0">Greedy (no search)</option>
-          <option value="32">32 sims</option>
-          <option value="64" selected>64 sims</option>
-          <option value="128">128 sims</option>
-          <option value="200">200 sims</option>
-          <option value="400">400 sims (slow)</option>
-        </select>
-      </label>
-      <button id="newGameBtn">New Game</button>
-      <button id="resignBtn" class="secondary">Resign</button>
-    </div>
+  <main class="panel">
+    <header>
+      <h1>Chess-AlphaGO</h1>
+      <p id="opponent"></p>
+    </header>
 
-    <div id="board" class="board"></div>
+    <p id="status" class="status" role="status">Setting up the board.</p>
 
-    <div id="status" class="status">Click “New Game” to start.</div>
-    <div id="moves" class="moves"></div>
-  </div>
+    <section id="thinking" class="thinking empty">
+      <h2 id="verdict"></h2>
+      <p id="reason"></p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Move</th>
+            <th scope="col">How much it wanted to play it</th>
+            <th scope="col">Expects</th>
+          </tr>
+        </thead>
+        <tbody id="options"></tbody>
+      </table>
+      <p class="scale">It expects a result between −1, where it loses, and +1, where it wins.</p>
+      <button type="button" id="look" class="look"></button>
+    </section>
 
-  <script src="https://code.jquery.com/jquery-3.7.1.min.js"
-          integrity="sha256-/JqT3SQfawRcv/BIHPThkBvs0OEvtFFmqPF/lYI/Cxo="
-          crossorigin="anonymous"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
-  <script src="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"
-          integrity="sha384-8Vi8VHwn3vjQ9eUHUxex3JSN/NFqUg3QbPyX8kWyb93+8AC/pPWTzj+nHtbC5bxD"
-          crossorigin="anonymous"></script>
-  <script src="/app.js"></script>
+    <section id="sheet" class="sheet" hidden>
+      <div class="sheet-head" aria-hidden="true">
+        <span></span><span>White</span><span>Black</span><span>Who it thinks is ahead</span>
+      </div>
+      <ol id="moves"></ol>
+    </section>
+
+    <footer>
+      <details id="new-game">
+        <summary>New game</summary>
+        <form id="setup">
+          <fieldset>
+            <legend>You play</legend>
+            <label><input type="radio" name="you" value="white" checked> White</label>
+            <label><input type="radio" name="you" value="black"> Black</label>
+          </fieldset>
+          <fieldset>
+            <legend>Positions it looks at before each move</legend>
+            <label><input type="radio" name="simulations" value="0"> None</label>
+            <label><input type="radio" name="simulations" value="32"> 32</label>
+            <label><input type="radio" name="simulations" value="128" checked> 128</label>
+            <label><input type="radio" name="simulations" value="400"> 400</label>
+          </fieldset>
+          <button class="start">Start</button>
+        </form>
+      </details>
+      <button type="button" id="resign">Resign</button>
+    </footer>
+  </main>
+
+  <dialog id="promote" aria-label="Promote your pawn">
+    <form method="dialog">
+      <button value="q">Queen</button>
+      <button value="r">Rook</button>
+      <button value="b">Bishop</button>
+      <button value="n">Knight</button>
+    </form>
+  </dialog>
 </body>
 </html>

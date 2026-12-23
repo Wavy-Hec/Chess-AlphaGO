@@ -429,6 +429,7 @@ if __name__ == "__main__":
                 value_loss,
             ]
         )
+        timing_file.flush()  # so a run that is cut short keeps its log
 
     # Close timing file
     timing_file.close()

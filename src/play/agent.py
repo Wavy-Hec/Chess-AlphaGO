@@ -1,293 +1,181 @@
-"""Load a trained AlphaZero checkpoint and pick the agent's move.
+"""The opponent: a network with an opinion, and a search that checks it.
 
-Mirrors the exact Haiku forward setup used in ``src/train.py`` (lines 71-82) so a
-checkpoint produced by training is loadable here unchanged.
+Shown a position, the network answers two questions. Which moves look good? That is its
+first instinct. And how will this end, from -1 (I lose) to +1 (I win)?
 
-Two move-selection strategies:
-  - ``select_move_greedy``: one forward pass, argmax over legal logits. Fast, weak.
-  - ``select_move``       : single-game MCTS (mctx Gumbel MuZero). Much stronger;
-                            the main strength lever for a single-GPU-trained net.
-                            (Added in Phase 2 of the build.)
-
-CHECKPOINT FORMAT
------------------
-``train_chess.py`` saves a dict with at least:
-    model      : (params, net_state)         # Haiku transform_with_state output
-    env_id     : "chess"
-    net_config : {num_channels, num_layers, resnet_v2}   # plain ints/bools
-
-We read ``net_config``/``env_id`` as plain values so we never need to unpickle the
-training ``Config`` class (which lives in ``__main__`` when train.py runs as a
-script and would otherwise be unloadable here). For robustness we still fall back
-to the pickled ``config`` object's attributes if ``net_config`` is absent.
+The search then plays promising moves in its head, asks the network about each position
+it reaches, and comes back with a better answer. It is the same search train.py uses, and
+that better answer is what train.py trains the network towards.
 """
 
 from __future__ import annotations
 
 import os
 import pickle
-import sys
 
+import haiku as hk
 import jax
 import jax.numpy as jnp
-import haiku as hk
 import mctx
-import numpy as np
 
-import pgx
+from network import AZNet
+from play.board import Board
 
-# Make ``src`` importable so ``from network import AZNet`` works regardless of cwd.
-_SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _SRC not in sys.path:
-    sys.path.insert(0, _SRC)
-from network import AZNet  # noqa: E402
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINE = os.path.join(SRC, "baselines", "gardner_chess_v0.ckpt")
 
 
-def _make_placeholder(name: str):
-    """A permissive stand-in for an unimportable pickled class (e.g. the trainer's
-    pydantic Config, which lives in __main__ when train_chess.py runs as a script).
-    It swallows whatever pickle state it is given so unpickling doesn't crash; we
-    never read from it (network hyperparameters come from the plain 'net_config')."""
+class _Unpickler(pickle.Unpickler):
+    """Reads checkpoints whose settings object was a class inside the training script.
 
-    class _Placeholder:
-        def __setstate__(self, state):
-            if isinstance(state, dict):
-                self.__dict__.update(state)
-            elif isinstance(state, tuple) and state and isinstance(state[0], dict):
-                self.__dict__.update(state[0])
-
-    _Placeholder.__name__ = name
-    return _Placeholder
-
-
-class _ForgivingUnpickler(pickle.Unpickler):
-    """Unpickler that substitutes a placeholder for classes it cannot import."""
+    That class only exists while train.py is running, so an empty stand-in takes its
+    place and just holds on to the values.
+    """
 
     def find_class(self, module, name):
         try:
             return super().find_class(module, name)
-        except (AttributeError, ModuleNotFoundError, ImportError):
-            return _make_placeholder(name)
+        except (AttributeError, ImportError):
+            return type(name, (), {"__setstate__": lambda self, state: self.__dict__.update(state)})
 
 
-def _load_checkpoint_dict(ckpt_path: str) -> dict:
-    with open(ckpt_path, "rb") as f:
-        return _ForgivingUnpickler(f).load()
+def _read_checkpoint(path: str) -> dict:
+    """Bring the three kinds of checkpoint in this repo to one shape."""
+    with open(path, "rb") as f:
+        saved = _Unpickler(f).load()
 
-
-def _net_config_from_checkpoint(ckpt: dict) -> dict:
-    """Extract network hyperparameters without depending on the Config class."""
-    if "net_config" in ckpt:
-        nc = ckpt["net_config"]
+    if "params" in saved:  # the baseline network published with pgx
         return {
-            "num_channels": int(nc["num_channels"]),
-            "num_layers": int(nc["num_layers"]),
-            "resnet_v2": bool(nc["resnet_v2"]),
+            "env_id": "gardner_chess",
+            "weights": (saved["params"], saved["state"]),
+            "settings": saved["args"],
+            "name": "the baseline network that comes with pgx",
         }
-    # Fallback: a pickled config object with plain attributes.
-    cfg = ckpt.get("config")
-    try:
-        return {
-            "num_channels": int(cfg.num_channels),
-            "num_layers": int(cfg.num_layers),
-            "resnet_v2": bool(cfg.resnet_v2),
-        }
-    except Exception:
-        # Last resort: AZNet defaults (matches train.py / train_chess.py defaults).
-        return {"num_channels": 128, "num_layers": 6, "resnet_v2": True}
+
+    if "net_config" in saved:  # train_chess.py
+        settings = saved["net_config"]
+    else:  # train.py pickles a pydantic object, which keeps its values one level down
+        settings = vars(saved["config"])["__dict__"]
+    return {
+        "env_id": saved["env_id"],
+        "weights": saved["model"],
+        "settings": settings,
+        "name": f"your network at iteration {saved['iteration']}",
+    }
+
+
+def _build_network(num_actions: int, settings: dict):
+    def forward(observation, is_training=False):
+        net = AZNet(
+            num_actions=num_actions,
+            num_channels=settings["num_channels"],
+            num_blocks=settings["num_layers"],
+            resnet_v2=settings["resnet_v2"],
+        )
+        return net(observation, is_training=is_training, test_local_stats=False)
+
+    return hk.without_apply_rng(hk.transform_with_state(forward))
 
 
 class Agent:
-    """Wraps a network (trained or freshly initialised) for single-game inference."""
-
-    def __init__(
-        self,
-        env_id: str,
-        params,
-        net_state,
-        num_channels: int,
-        num_layers: int,
-        resnet_v2: bool,
-        num_simulations: int = 128,
-    ):
-        self.env_id = env_id
-        self.env = pgx.make(env_id)
-        self.params = params
-        self.net_state = net_state
-        self.num_channels = num_channels
-        self.num_layers = num_layers
-        self.resnet_v2 = resnet_v2
-        self.num_simulations = num_simulations
-        self._rng_counter = 0
-        self._mcts_fns: dict[int, callable] = {}  # num_simulations -> jitted fn
-
-        def forward_fn(x, is_eval=False):
-            net = AZNet(
-                num_actions=self.env.num_actions,
-                num_channels=self.num_channels,
-                num_blocks=self.num_layers,
-                resnet_v2=self.resnet_v2,
-            )
-            return net(x, is_training=not is_eval, test_local_stats=False)
-
-        self.forward = hk.without_apply_rng(hk.transform_with_state(forward_fn))
-
-        # jit the forward pass ONCE and reuse. Eagerly re-applying the (large)
-        # ResNet per move re-runs XLA codegen each time and can exhaust the CPU
-        # LLVM JIT's executable memory; a single cached executable avoids that.
-        @jax.jit
-        def _apply(obs):
-            (logits, value), _ = self.forward.apply(
-                self.params, self.net_state, obs, is_eval=True
-            )
-            return logits, value
-
-        self._apply_jit = _apply
-
-    # ------------------------------------------------------------------ #
-    # Construction helpers
-    # ------------------------------------------------------------------ #
-    @classmethod
-    def from_checkpoint(cls, ckpt_path: str, num_simulations: int = 128) -> "Agent":
-        ckpt = _load_checkpoint_dict(ckpt_path)
-        params, net_state = ckpt["model"]
-        env_id = ckpt.get("env_id", "chess")
-        nc = _net_config_from_checkpoint(ckpt)
-        return cls(
-            env_id=env_id,
-            params=params,
-            net_state=net_state,
-            num_simulations=num_simulations,
-            **nc,
-        )
+    def __init__(self, env_id: str, weights, settings: dict, name: str):
+        self.name = name
+        self.board = Board(env_id)
+        self.env = self.board.env
+        self.weights = weights
+        self.net = _build_network(self.env.num_actions, settings)
+        self._searches = {}  # one compiled search per number of simulations
 
     @classmethod
-    def fresh(
-        cls,
-        env_id: str = "chess",
-        num_channels: int = 128,
-        num_layers: int = 6,
-        resnet_v2: bool = True,
-        seed: int = 0,
-        num_simulations: int = 128,
-    ) -> "Agent":
-        """An UNTRAINED agent with random weights.
+    def load(cls, path: str = BASELINE) -> "Agent":
+        """A trained network. Leave out the path for the 5x5 one that ships with pgx."""
+        return cls(**_read_checkpoint(path))
 
-        Useful for exercising the full play/serve pipeline on CPU before a real
-        checkpoint exists. It plays legal but essentially random/weak moves.
-        """
-        env = pgx.make(env_id)
+    @classmethod
+    def untrained(cls, env_id: str) -> "Agent":
+        """A network with random weights. It knows the rules and nothing else."""
+        board = Board(env_id)
+        settings = {"num_channels": 128, "num_layers": 6, "resnet_v2": True}
+        net = _build_network(board.env.num_actions, settings)
+        # Training mode, because that is when batch norm sets up its running averages.
+        weights = net.init(jax.random.PRNGKey(0), board.start().observation[None], is_training=True)
+        return cls(env_id, weights, settings, "an untrained network that only knows the rules")
 
-        def forward_fn(x, is_eval=False):
-            net = AZNet(
-                num_actions=env.num_actions,
-                num_channels=num_channels,
-                num_blocks=num_layers,
-                resnet_v2=resnet_v2,
-            )
-            return net(x, is_training=not is_eval, test_local_stats=False)
+    def _ask(self, weights, state):
+        """The network's instinct and expected result for a batch of positions."""
+        (logits, value), _ = self.net.apply(*weights, state.observation)
+        logits = logits - logits.max(axis=-1, keepdims=True)
+        # Illegal moves get the lowest score there is, so they are never picked.
+        logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
+        return logits, value
 
-        forward = hk.without_apply_rng(hk.transform_with_state(forward_fn))
-        dummy = jax.vmap(env.init)(jax.random.split(jax.random.PRNGKey(seed), 2))
-        params, net_state = forward.init(jax.random.PRNGKey(seed), dummy.observation)
-        return cls(
-            env_id=env_id,
-            params=params,
-            net_state=net_state,
-            num_channels=num_channels,
-            num_layers=num_layers,
-            resnet_v2=resnet_v2,
-            num_simulations=num_simulations,
+    def _imagine(self, weights, rng_key, action, state):
+        """One step of the search: play a move in its head and judge what comes of it."""
+        mover = state.current_player
+        state = jax.vmap(self.env.step)(state, action)
+        logits, value = self._ask(weights, state)
+        over = state.terminated
+        return mctx.RecurrentFnOutput(
+            reward=state.rewards[jnp.arange(len(mover)), mover],
+            # The value is the next player's view, and what is good for them is bad for
+            # the mover, hence -1. Nothing follows a finished game, hence 0.
+            discount=jnp.where(over, 0.0, -1.0),
+            prior_logits=logits,
+            value=jnp.where(over, 0.0, value),
+        ), state
+
+    def _search(self, weights, state, simulations: int):
+        logits, value = self._ask(weights, state)
+        instinct = jax.nn.softmax(logits)
+        if simulations == 0:
+            return {"action": logits.argmax(axis=-1), "instinct": instinct, "settled": instinct,
+                    "visits": jnp.zeros_like(instinct), "expects": jnp.zeros_like(instinct), "value": value}
+        out = mctx.gumbel_muzero_policy(
+            params=weights,
+            rng_key=jax.random.PRNGKey(0),
+            root=mctx.RootFnOutput(prior_logits=logits, value=value, embedding=state),
+            recurrent_fn=self._imagine,
+            num_simulations=simulations,
+            invalid_actions=~state.legal_action_mask,
+            qtransform=mctx.qtransform_completed_by_mix_value,
+            gumbel_scale=0.0,  # training adds noise here to explore. A real game should not.
         )
+        tree = out.search_tree.summary()
+        return {"action": out.action, "instinct": instinct, "settled": out.action_weights,
+                "visits": tree.visit_counts, "expects": tree.qvalues, "value": value}
 
-    # ------------------------------------------------------------------ #
-    # Inference: greedy (no search)
-    # ------------------------------------------------------------------ #
-    def policy_value(self, state):
-        """Return (logits, value) for a single state (legal-masked logits)."""
-        logits, value = self._apply_jit(state.observation[None, ...])
-        logits = logits[0]
-        logits = logits - jnp.max(logits)
-        logits = jnp.where(
-            state.legal_action_mask, logits, jnp.finfo(logits.dtype).min
-        )
-        return logits, float(value[0])
+    def think(self, state, simulations: int = 128) -> dict:
+        """Choose a move, and say what was considered on the way.
 
-    def select_move_greedy(self, state) -> int:
-        logits, _ = self.policy_value(state)
-        return int(jnp.argmax(logits))
-
-    # ------------------------------------------------------------------ #
-    # Inference: MCTS (mctx Gumbel MuZero) -- the real strength lever
-    # ------------------------------------------------------------------ #
-    def _make_mcts_fn(self, num_simulations: int, gumbel_scale: float):
-        """Build a jitted single-game MCTS move-selector.
-
-        ``num_simulations`` is captured as a Python constant so it is static to
-        the jit (mctx requires it). ``recurrent_fn`` mirrors train.py:86-111; it
-        operates on a *batched* state, so we feed a batch of 1 (tree_map x[None]).
-        ``gumbel_scale=0`` removes exploration noise for stronger, decisive play.
+        `simulations` is how many positions it may look at first. With 0 it plays on
+        instinct. Every number is from the network's own point of view.
         """
-        model = (self.params, self.net_state)
-        forward = self.forward
-        params, net_state = self.params, self.net_state
-        env = self.env
+        if simulations not in self._searches:
+            self._searches[simulations] = jax.jit(lambda w, s: self._search(w, s, simulations))
+        batch = jax.tree_util.tree_map(lambda x: x[None], state)  # the network expects a batch
+        out = jax.device_get(self._searches[simulations](self.weights, batch))
+        out = {key: value[0] for key, value in out.items()}
+        chosen = int(out["action"])
 
-        def recurrent_fn(model, rng_key, action, state):
-            del rng_key
-            mp, ms = model
-            current_player = state.current_player
-            state = jax.vmap(env.step)(state, action)
-            (logits, value), _ = forward.apply(mp, ms, state.observation, is_eval=True)
-            logits = logits - jnp.max(logits, axis=-1, keepdims=True)
-            logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
-            reward = state.rewards[jnp.arange(state.rewards.shape[0]), current_player]
-            value = jnp.where(state.terminated, 0.0, value)
-            discount = -1.0 * jnp.ones_like(value)
-            discount = jnp.where(state.terminated, 0.0, discount)
-            return (
-                mctx.RecurrentFnOutput(
-                    reward=reward, discount=discount, prior_logits=logits, value=value
-                ),
-                state,
-            )
-
-        @jax.jit
-        def run(rng_key, state_b):
-            (logits, value), _ = forward.apply(params, net_state, state_b.observation, is_eval=True)
-            root = mctx.RootFnOutput(prior_logits=logits, value=value, embedding=state_b)
-            out = mctx.gumbel_muzero_policy(
-                params=model,
-                rng_key=rng_key,
-                root=root,
-                recurrent_fn=recurrent_fn,
-                num_simulations=num_simulations,
-                invalid_actions=~state_b.legal_action_mask,
-                qtransform=mctx.qtransform_completed_by_mix_value,
-                gumbel_scale=gumbel_scale,
-            )
-            return out.action[0]
-
-        return run
-
-    def select_move(
-        self,
-        state,
-        num_simulations: int | None = None,
-        gumbel_scale: float = 0.0,
-    ) -> int:
-        """Pick the agent's move. num_simulations<=0 falls back to greedy."""
-        n = self.num_simulations if num_simulations is None else num_simulations
-        if n is None or n <= 0:
-            return self.select_move_greedy(state)
-        if n not in self._mcts_fns:
-            self._mcts_fns[n] = self._make_mcts_fn(n, gumbel_scale)
-        state_b = jax.tree_util.tree_map(lambda x: x[None, ...], state)
-        self._rng_counter += 1
-        action = self._mcts_fns[n](jax.random.PRNGKey(self._rng_counter), state_b)
-        return int(action)
-
-    def warm_up(self, num_simulations: int | None = None):
-        """Trigger jit compilation up front so the first real move isn't laggy."""
-        state = self.env.init(jax.random.PRNGKey(0))
-        self.select_move(state, num_simulations=num_simulations)
+        options = [
+            {
+                "move": move,
+                "notation": self.board.notation(state, move, self.board.step(state, action)),
+                "instinct": float(out["instinct"][action]),
+                "settled": float(out["settled"][action]),
+                # Without a visit the search has no opinion on where a move leads.
+                "expects": float(out["expects"][action]) if out["visits"][action] else None,
+                "played": action == chosen,
+            }
+            for move, action in self.board.moves(state).items()
+        ]
+        options.sort(key=lambda option: option["settled"], reverse=True)
+        played = next(option for option in options if option["played"])
+        return {
+            "move": played["move"],
+            "simulations": simulations,
+            # What it expects from the move it chose. On instinct alone nothing has been
+            # tried out, so all it has is the network's feeling about the position.
+            "expects": played["expects"] if simulations else float(out["value"]),
+            "options": options,
+        }
