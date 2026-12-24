@@ -1,18 +1,17 @@
-"""The opponent: a network with an opinion, and a search that checks it.
+"""The opponent: a network, and the search that uses it to choose a move.
 
-Shown a position, the network answers two questions. Which moves look good? That is its
-first instinct. And how will this end, from -1 (I lose) to +1 (I win)?
+The network gives two answers about a position: how good each move looks, which is its first
+instinct, and how it expects the game to end, from -1 (it loses) to +1 (it wins). Papers about
+AlphaZero call them the policy and the value.
 
-The search then plays promising moves in its head, asks the network about each position
-it reaches, and comes back with a better answer. It is the same search train.py uses.
-train.py trains the first answer towards the moves the search settled on, and the second
-towards how the game really ended.
+The search tries promising moves, asks the network about every position it reaches, and comes
+back with a better answer. train.py uses the same search. It trains the first answer toward
+what the search settled on, and the second toward how the game really ended.
 """
-
-from __future__ import annotations
 
 import os
 import pickle
+from types import SimpleNamespace
 
 import haiku as hk
 import jax
@@ -26,22 +25,19 @@ SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(SRC, "baselines", "gardner_chess_v0.ckpt")
 
 
-class _Settings:
-    """Stands in for the Config class of the training script, which is not running now."""
-
-    def __setstate__(self, saved):
-        self.values = saved["__dict__"]  # where pydantic keeps the actual settings
-
-
 class _Unpickler(pickle.Unpickler):
-    """Opens a checkpoint without the training script that wrote it."""
+    """Opens a checkpoint without the training script that wrote it.
+
+    The settings in it were saved as an object of that script's Config class, which does not
+    exist here. A plain object takes its place.
+    """
 
     def find_class(self, module, name):
-        return _Settings if name == "Config" else super().find_class(module, name)
+        return SimpleNamespace if name == "Config" else super().find_class(module, name)
 
 
 def _read_checkpoint(path: str) -> dict:
-    """Bring the three kinds of .ckpt file to one shape.
+    """Bring the two kinds of .ckpt file to one shape: the arguments of Agent.
 
     The .msgpack files next to them are from alpha_zero_gardner.py, whose network is built
     differently, so they cannot be played here.
@@ -57,10 +53,10 @@ def _read_checkpoint(path: str) -> dict:
             "name": "the pgx baseline",
         }
 
-    return {  # train.py and train_chess.py
+    return {  # a run of train.py
         "env_id": saved["env_id"],
         "weights": saved["model"],
-        "settings": saved["config"].values,
+        "settings": vars(saved["config"])["__dict__"],  # where pydantic keeps the actual settings
         "name": f"your network, iteration {saved['iteration']}",
     }
 
@@ -87,9 +83,8 @@ class Agent:
     def __init__(self, env_id: str, weights, settings: dict, name: str):
         self.name = name
         self.board = Board(env_id)
-        self.env = self.board.env
         self.weights = weights
-        self.net = _build_network(self.env.num_actions, settings)
+        self.net = _build_network(self.board.env.num_actions, settings)
         # Compiled once for each number of simulations (its third argument), then reused.
         self._compiled_search = jax.jit(self._search, static_argnums=2)
 
@@ -102,62 +97,75 @@ class Agent:
     def untrained(cls, env_id: str) -> "Agent":
         """A network with random weights. It knows the rules and nothing else."""
         settings = {"num_channels": 128, "num_layers": 6, "resnet_v2": True}
-        agent = cls(env_id, None, settings, "an untrained network")
+        agent = cls(env_id, weights=None, settings=settings, name="an untrained network")
         # Training mode, because that is when batch norm sets up its running averages.
         example = agent.board.start().observation[None]
         agent.weights = agent.net.init(jax.random.PRNGKey(0), example, is_training=True)
         return agent
 
-    def _ask(self, weights, state):
+    def _predict(self, weights, state):
         """A raw score for every move, and the expected result, for a batch of positions."""
         (logits, value), _ = self.net.apply(*weights, state.observation)
         # Illegal moves get the lowest score there is, so they are never picked.
         logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
         return logits, value
 
-    def _imagine(self, weights, rng_key, action, state):
-        """One step of the search: play a move in its head and judge what comes of it.
+    def _look_ahead(self, weights, rng_key, action, state):
+        """One step of the search: play a move and judge the position it leads to.
 
         mctx calls this once per look ahead and decides the arguments. rng_key is there for
         games with dice.
         """
         mover = state.current_player
-        state = jax.vmap(self.env.step)(state, action)
-        logits, value = self._ask(weights, state)
+        state = jax.vmap(self.board.env.step)(state, action)
+        logits, value = self._predict(weights, state)
         over = state.terminated
-        return mctx.RecurrentFnOutput(
+        judgement = mctx.RecurrentFnOutput(
             reward=state.rewards[jnp.arange(len(mover)), mover],
             # The value is the next player's view, and what is good for them is bad for
             # the mover, hence -1. Nothing follows a finished game, hence 0.
             discount=jnp.where(over, 0.0, -1.0),
             prior_logits=logits,
             value=jnp.where(over, 0.0, value),
-        ), state
+        )
+        return judgement, state
 
     def _search(self, weights, state, simulations: int):
-        logits, value = self._ask(weights, state)
+        logits, value = self._predict(weights, state)
         instinct = jax.nn.softmax(logits)
         if simulations == 0:
-            return {"action": logits.argmax(axis=-1), "instinct": instinct, "settled": instinct,
-                    "visits": jnp.zeros_like(instinct), "expects": jnp.zeros_like(instinct), "value": value}
+            return {
+                "action": logits.argmax(axis=-1),
+                "value": value,
+                "instinct": instinct,
+                "settled": instinct,
+                "visits": jnp.zeros_like(instinct),
+                "expects": jnp.zeros_like(instinct),
+            }
+
         out = mctx.gumbel_muzero_policy(
             params=weights,
             rng_key=jax.random.PRNGKey(0),
             root=mctx.RootFnOutput(prior_logits=logits, value=value, embedding=state),
-            recurrent_fn=self._imagine,
+            recurrent_fn=self._look_ahead,
             num_simulations=simulations,
             invalid_actions=~state.legal_action_mask,
-            qtransform=mctx.qtransform_completed_by_mix_value,
             gumbel_scale=0.0,  # training adds noise here to explore. A real game should not.
         )
-        # "settled" is the first instinct corrected by what the search found, not a count of
-        # visits. The move it plays is the best of the moves it tried most often. So now and
-        # then that is not the move with the biggest "settled".
         tree = out.search_tree.summary()
-        return {"action": out.action, "instinct": instinct, "settled": out.action_weights,
-                "visits": tree.visit_counts, "expects": tree.qvalues, "value": value}
+        return {
+            # The best of the moves it tried most often. Now and then that is not the move
+            # with the biggest "settled".
+            "action": out.action,
+            "value": value,
+            "instinct": instinct,
+            # The first instinct corrected by what the search found, not a count of visits.
+            "settled": out.action_weights,
+            "visits": tree.visit_counts,
+            "expects": tree.qvalues,
+        }
 
-    def think(self, state, simulations: int = 128) -> dict:
+    def think(self, state, simulations: int) -> dict:
         """Choose a move, and say what was considered on the way.
 
         `simulations` is how many times it may look ahead first. With 0 it plays on
@@ -182,11 +190,12 @@ class Agent:
 
         # The one rule added on top of the search. It weighs results against instinct, so on
         # its own it may put off a checkmate that it has already tried. Play that instead.
-        mate = next((o for o in options if o["notation"].endswith("#") and o["expects"] is not None), None)
-        if mate:
+        mates = [option for option in options
+                 if option["notation"].endswith("#") and option["expects"] is not None]
+        if mates:
             for option in options:
-                option["played"] = option is mate
-                option["settled"] = float(option is mate)
+                option["played"] = option is mates[0]
+                option["settled"] = float(option["played"])
 
         options.sort(key=lambda option: option["settled"], reverse=True)
         played = next(option for option in options if option["played"])

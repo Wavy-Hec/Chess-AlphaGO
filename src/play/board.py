@@ -1,12 +1,10 @@
 """The board: pgx's rules, translated into normal chess notation.
 
 pgx always shows a position from the side to move, so on Black's turn the board arrives
-mirrored top to bottom, with the colours swapped. This file is the only place that deals
+mirrored top to bottom, with the colors swapped. This file is the only place that deals
 with that. Everything it hands out is the right way up: squares run from "a1", White's
 pieces are upper case, and a move is "b1c3", or "a4a5q" when a pawn promotes.
 """
-
-from __future__ import annotations
 
 from typing import Callable, NamedTuple
 
@@ -69,7 +67,7 @@ RULES = {
 class Board:
     """Gardner's 5x5 chess ("gardner_chess") or full chess ("chess")."""
 
-    def __init__(self, env_id: str = "gardner_chess"):
+    def __init__(self, env_id: str):
         self.rules = RULES[env_id]
         self.size = self.rules.size
         self.env = pgx.make(env_id)
@@ -115,7 +113,8 @@ class Board:
             # which way and how far. The first nine planes are promotions to a rook,
             # bishop or knight. Any other move onto the last rank makes a queen.
             start, plane = divmod(int(action), planes)
-            name = self._square(start, black) + self._square(self.rules.landing[start, plane], black)
+            end = self.rules.landing[start, plane]
+            name = self._square(start, black) + self._square(end, black)
             if pieces[start] == PAWN and start % self.size == self.size - 2:
                 name += "rbn"[plane // 3] if plane < 9 else "q"
             legal[name] = int(action)
@@ -132,19 +131,21 @@ class Board:
         if piece == "K" and abs(ord(start[0]) - ord(end[0])) == 2:
             text = "O-O" if end[0] == "g" else "O-O-O"
         elif piece == "P":
-            text = (start[0] + "x" if takes else "") + end + (f"={promotion.upper()}" if promotion else "")
+            text = f"{start[0]}x{end}" if takes else end
+            if promotion:
+                text += "=" + promotion.upper()
         else:
             # If another piece of the same kind could go there too, say which one moved.
             others = [m[:2] for m in self.moves(state)
                       if m[2:4] == end and m[:2] != start and squares[m[:2]] == squares[start]]
-            which = ""
-            if others:
-                if all(o[0] != start[0] for o in others):
-                    which = start[0]
-                elif all(o[1] != start[1] for o in others):
-                    which = start[1]
-                else:
-                    which = start
+            if not others:
+                which = ""
+            elif all(o[0] != start[0] for o in others):
+                which = start[0]
+            elif all(o[1] != start[1] for o in others):
+                which = start[1]
+            else:
+                which = start
             text = piece + which + ("x" if takes else "") + end
 
         if self.rules.in_check(after):
@@ -164,7 +165,8 @@ class Board:
             return None
         if state.rewards.any():
             # Only checkmate pays out, and it is the side to move that has been mated.
-            return {"winner": "white" if self.turn(state) == "black" else "black", "how": "checkmate"}
+            winner = "black" if self.turn(state) == "white" else "white"
+            return {"winner": winner, "how": "checkmate"}
         if not self.rules.can_move(state):
             how = "stalemate"
         elif self.rules.too_few_pieces(state):
