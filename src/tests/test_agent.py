@@ -4,12 +4,15 @@ Run from src/:  python tests/test_agent.py
 """
 
 import glob
+import hashlib
 import os
 import sys
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+import jax
+import numpy as np
 from pgx.gardner_chess import _from_fen as small_position
 
 from play.agent import Agent, _read_checkpoint
@@ -53,6 +56,13 @@ def test_it_reads_the_settings_saved_by_train_py():
     agent = Agent.load(path)
     assert agent.name == "your network, iteration 0"
     assert agent.think(agent.board.start(), simulations=0)["move"] in agent.board.moves(agent.board.start())
+
+
+def test_random_numbers_repeat():
+    # Training needs them. NVIDIA warned in early 2025 that JAX's did not repeat on 50-series cards.
+    draw = jax.jit(lambda key: jax.random.bits(key, (1 << 20,)))
+    seen = {hashlib.sha256(np.asarray(draw(jax.random.PRNGKey(0))).tobytes()).hexdigest()[:16] for _ in range(50)}
+    assert seen == {"7a5f93479f388954"}  # the same million numbers every time, on every computer
 
 
 def test_an_untrained_network_can_play_full_chess():

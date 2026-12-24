@@ -300,7 +300,8 @@ if __name__ == "__main__":
     model = forward.init(jax.random.PRNGKey(0), dummy_input)  # (params, state)
     opt_state = optimizer.init(params=model[0])
     # replicates to all devices
-    model, opt_state = jax.device_put_replicated((model, opt_state), devices)
+    # pmap wants one copy per device, stacked along a new first axis.
+    model, opt_state = jax.tree_util.tree_map(lambda x: jnp.stack([x] * num_devices), (model, opt_state))
 
     # Prepare checkpoint dir
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))

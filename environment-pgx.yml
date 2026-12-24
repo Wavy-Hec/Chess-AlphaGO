@@ -4,13 +4,13 @@ channels:
   - https://repo.anaconda.com/pkgs/main
   - https://repo.anaconda.com/pkgs/r
 dependencies:
-  - python=3.10
+  - python=3.12
   - pip
   - pip:
       # --- core RL / training stack (used by train.py, train_chess.py, agent.py) ---
-      # NOTE: this installs CPU JAX. On a GPU box, replace with the matching
-      # CUDA wheel, e.g.  jax[cuda12]  (see https://github.com/google/jax#installation)
-      - jax
+      # This runs on the processor. To use an NVIDIA card, see "Train on an NVIDIA card" in
+      # the README. If you change the version, change it there too.
+      - jax==0.12.2
       - dm-haiku
       - mctx
       - optax
