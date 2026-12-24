@@ -1,7 +1,7 @@
 """The network: a ResNet with two answers, a score for every move and the expected result.
 
 It comes from the AlphaZero example of pgx (examples/alphazero/network.py, Apache License 2.0),
-which follows Haiku's ResNet:
+with only the comments changed. That one follows Haiku's ResNet:
 https://github.com/deepmind/dm-haiku/blob/main/haiku/_src/nets/resnet.py
 """
 

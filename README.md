@@ -182,4 +182,9 @@ the timing log and the final picture. `network.py` comes from the same example.
 Another goal is to compare CPU and GPU performance, and how speed changes with batch size and the
 number of simulations. That is what `timing.csv` is for.
 
-The typefaces are Libre Franklin, Nanum Pen Script and DotGothic16, under the SIL Open Font License.
+## License
+
+The code and the pictures are under the [Apache License 2.0](LICENSE), like pgx, whose AlphaZero example
+`train.py` and `network.py` come from. The trained network in `src/baselines/` was published by the
+authors of pgx. The typefaces, Libre Franklin, Nanum Pen Script and DotGothic16, are under the
+[SIL Open Font License](src/play/frontend/fonts/OFL.txt).
