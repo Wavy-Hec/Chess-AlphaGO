@@ -2,6 +2,8 @@
 
 Play 5×5 chess against a neural network that learned by playing itself, and see what it was thinking.
 
+Made by [Hector Lugo](https://github.com/Wavy-Hec).
+
 ![A game in progress, with the network's printout and the score sheet next to the board](docs/page.jpg)
 
 The printout shows the move the network wanted at first, the move it chose after looking ahead, and
