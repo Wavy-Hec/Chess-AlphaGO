@@ -37,11 +37,7 @@ class _Unpickler(pickle.Unpickler):
 
 
 def _read_checkpoint(path: str) -> dict:
-    """Bring the two kinds of .ckpt file to one shape: the arguments of Agent.
-
-    The .msgpack files next to them are from alpha_zero_gardner.py, whose network is built
-    differently, so they cannot be played here.
-    """
+    """Bring the two kinds of .ckpt file to one shape: the arguments of Agent."""
     with open(path, "rb") as f:
         saved = _Unpickler(f).load()
 

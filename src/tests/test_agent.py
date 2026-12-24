@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from pgx.gardner_chess import _from_fen as small_position
 
-from play.agent import Agent, _read_checkpoint
+from play.agent import Agent
 
 
 @pytest.mark.parametrize("simulations", [0, 32])
@@ -41,16 +41,6 @@ def test_it_plays_a_checkmate_that_it_finds(agent, fen):
     after = agent.board.step(state, agent.board.moves(state)[thinking["move"]])
     assert agent.board.ending(after) == {"winner": agent.board.turn(state), "how": "checkmate"}
     assert thinking["expects"] == 1  # and it knows that this wins
-
-
-def test_it_reads_the_settings_saved_by_train_py():
-    path = "checkpoints/gardner_chess_20251118091232/000000.ckpt"
-    settings = _read_checkpoint(path)["settings"]
-    assert settings["num_channels"] == 128 and settings["selfplay_batch_size"] == 1024
-    agent = Agent.load(path)
-    assert agent.name == "your network, iteration 0"
-    state = agent.board.start()
-    assert agent.think(state, simulations=0)["move"] in agent.board.moves(state)
 
 
 def test_random_numbers_repeat():

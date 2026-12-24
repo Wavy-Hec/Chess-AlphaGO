@@ -113,8 +113,6 @@ src/
   checkpoint.py          saves a run, and continues a stopped one
   network.py             the network
   baselines/             the pgx baseline, a trained 5x5 network
-  alpha_zero_gardner.py  an earlier 5x5 trainer without search, which also needs flax and tqdm.
-                         It wrote logs/, renders/ and the .msgpack files in checkpoints/
 
   play/
     board.py             pgx's rules, translated into normal chess notation

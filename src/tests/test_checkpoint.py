@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import checkpoint
-from play.agent import _Unpickler
+from play.agent import Agent, _Unpickler
 
 SETTINGS = {"env_id": "chess", "num_channels": 128, "num_layers": 6, "resnet_v2": True, "seed": 0,
             "selfplay_batch_size": 64, "max_num_iters": 400}
@@ -110,3 +110,10 @@ def test_a_continued_run_ends_like_one_that_never_stopped(command, tmp_path):
             # No two runs are equally fast.
             del row["hours"], row["iter_seconds"], row["frames_per_sec"]
     assert whole_log == crashed_log
+
+    # You can play the result. It only loads if agent.py builds a network of the size that
+    # train.py saved, because this one is much smaller than usual.
+    agent = Agent.load(crashed / "000004.ckpt")
+    assert agent.name == "your network, iteration 4"
+    state = agent.board.start()
+    assert agent.think(state, simulations=0)["move"] in agent.board.moves(state)
