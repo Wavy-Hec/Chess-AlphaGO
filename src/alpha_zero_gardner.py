@@ -1,3 +1,9 @@
+"""An earlier 5x5 trainer without search. It draws every move at random, by the network's own odds.
+
+It needs flax and tqdm, which environment-pgx.yml does not install. It wrote logs/, renders/ and
+the .msgpack files in checkpoints/.
+"""
+
 import os
 import time
 import csv
@@ -77,7 +83,7 @@ class AZNet(nn.Module):
 
 
 class TrainState(train_state.TrainState):
-    # we’ll keep apply_fn the same: params -> (policy_logits, value)
+    # we'll keep apply_fn the same: params -> (policy_logits, value)
     pass
 
 
@@ -97,7 +103,7 @@ class ReplayBuffer:
     Stores (obs, pi, z).
       obs: [H, W, C]
       pi:  [num_actions] (prob dist)
-      z:   scalar in [-1, 1] (outcome from player’s perspective)
+      z:   scalar in [-1, 1] (outcome from player's perspective)
     """
 
     def __init__(self, capacity: int):
@@ -190,8 +196,7 @@ def play_one_game(env, params, apply_fn, rng_key, max_moves: int):
         state = env.step(state, action)
         num_moves += 1
 
-    # Final outcome: rewards per player
-    # Gardner chess has 2 players; rewards in {-1,0,1}.:contentReference[oaicite:1]{index=1}
+    # Final outcome: one reward per player, -1, 0 or 1
     rewards = state.rewards
 
     samples = []

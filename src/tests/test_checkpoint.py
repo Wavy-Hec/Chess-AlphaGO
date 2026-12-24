@@ -1,132 +1,112 @@
-"""Does a stopped run go on exactly where it was, without harming anything it already saved?
-
-Run from src/:  python tests/test_checkpoint.py     (takes a minute or two, because it really trains)
-"""
+"""Does a stopped run go on exactly where it was, without harming anything it already saved?"""
 
 import csv
 import os
-import pickle
 import shutil
 import subprocess
 import sys
-import tempfile
 from types import SimpleNamespace
-
-SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, SRC)
 
 import jax
 import numpy as np
+import pytest
 
 import checkpoint
+from play.agent import _Unpickler
 
 SETTINGS = {"env_id": "chess", "num_channels": 128, "num_layers": 6, "resnet_v2": True, "seed": 0,
-            "selfplay_batch_size": 256, "max_num_iters": 400}
+            "selfplay_batch_size": 64, "max_num_iters": 400}
+# As much of a stopped run as checkpoint.settings looks at.
+STOPPED = {"iteration": 120, "config": SimpleNamespace(**SETTINGS)}
 
 
-def refuses(action, *arguments):
-    try:
-        action(*arguments)
-    except SystemExit as reason:
-        return str(reason)
-    raise AssertionError("it should have refused")
+def test_a_crash_while_saving_leaves_the_last_checkpoint_alone(tmp_path):
+    path = f"{tmp_path}/000010.ckpt"
+    checkpoint.save(path, {"iteration": 10})
+    with pytest.raises(Exception):
+        checkpoint.save(path, {"iteration": 10, "cannot be saved": lambda: None})
+    assert checkpoint.load(path) == {"iteration": 10}
 
 
-def test_a_crash_while_saving_leaves_the_last_checkpoint_alone():
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, "000010.ckpt")
-        checkpoint.save(path, {"iteration": 10})
-        try:
-            checkpoint.save(path, {"iteration": 10, "cannot be saved": lambda: None})
-        except Exception:
-            pass
-        assert checkpoint.load(path) == {"iteration": 10}
+def test_a_finished_network_is_not_a_run():
+    with pytest.raises(SystemExit, match="finished network"):
+        checkpoint.load("baselines/gardner_chess_v0.ckpt")
 
 
-def test_it_will_not_write_over_later_checkpoints():
-    with tempfile.TemporaryDirectory() as folder:
-        for iteration in (0, 10, 20):
-            checkpoint.save(os.path.join(folder, f"{iteration:06d}.ckpt"), {"iteration": iteration})
-        checkpoint.save(os.path.join(folder, "best.ckpt"), {"iteration": 10})
-        assert checkpoint.load(os.path.join(folder, "000020.ckpt"))["iteration"] == 20
-        assert "000020.ckpt" in refuses(checkpoint.load, os.path.join(folder, "000010.ckpt"))
-        assert "000020.ckpt" in refuses(checkpoint.load, os.path.join(folder, "best.ckpt"))
+def test_it_will_not_write_over_later_checkpoints(tmp_path):
+    for name, iteration in [("000000", 0), ("000010", 10), ("000020", 20), ("best", 10)]:
+        checkpoint.save(f"{tmp_path}/{name}.ckpt", {"iteration": iteration})
+    assert checkpoint.load(f"{tmp_path}/000020.ckpt")["iteration"] == 20
+    for name in ("000010", "best"):
+        with pytest.raises(SystemExit, match="000020.ckpt"):
+            checkpoint.load(f"{tmp_path}/{name}.ckpt")
 
 
 def test_it_keeps_the_old_settings_unless_you_type_new_ones():
-    stopped = {"iteration": 120, "config": SimpleNamespace(**{**SETTINGS, "selfplay_batch_size": 64})}
-    new = checkpoint.settings(stopped, {"resume": "x", "max_num_iters": 800})
-    assert new == {**SETTINGS, "selfplay_batch_size": 64, "max_num_iters": 800, "resume": "x"}
-    others = {"env_id": "gardner_chess", "num_channels": 64, "num_layers": 2, "resnet_v2": False, "seed": 1}
-    for name, other in others.items():
-        assert f"{name}={SETTINGS[name]}" in refuses(checkpoint.settings, stopped, {name: other})
-    stopped["iteration"] = 400
-    assert "max_num_iters" in refuses(checkpoint.settings, stopped, {"resume": "x"})
+    new = checkpoint.settings(STOPPED, {"resume": "x", "max_num_iters": 800})
+    assert new == {**SETTINGS, "resume": "x", "max_num_iters": 800}
 
 
-class OpenAnyway(pickle.Unpickler):
-    """Reads a checkpoint without the trainer that wrote it."""
-
-    def find_class(self, module, name):
-        return SimpleNamespace if name == "Config" else super().find_class(module, name)
-
-
-def test_a_continued_run_ends_like_one_that_never_stopped():
-    trainers = ("train.py", "train_chess.py")
-    tiny = ["num_channels=16", "num_layers=1", "selfplay_batch_size=8", "num_simulations=2", "max_num_steps=8",
-            "training_batch_size=16", "eval_interval=2", "max_num_iters=5"]
-
-    def train(top, options):
-        """Run both trainers at once, each in its own folder, and wait for them."""
-        # On the processor, because a graphics card may round differently from one run to the next.
-        quiet = {**os.environ, "JAX_PLATFORMS": "cpu", "WANDB_MODE": "disabled",
-                 "JAX_COMPILATION_CACHE_DIR": os.path.join(top, "cache")}
-        jobs = [subprocess.Popen([sys.executable, os.path.join(SRC, trainer), *options[trainer]],
-                                 cwd=os.path.join(top, trainer), env=quiet, stdout=subprocess.DEVNULL)
-                for trainer in trainers]
-        assert [job.wait() for job in jobs] == [0, 0]
-
-    def look(folder):
-        """The last checkpoint, and the log without the columns that measure time."""
-        with open(os.path.join(folder, "000004.ckpt"), "rb") as f:
-            end = OpenAnyway(f).load()
-        with open(os.path.join(folder, "timing.csv"), newline="") as f:
-            rows = list(csv.DictReader(f))
-        assert np.isclose(float(rows[-1]["hours"]) * 3600, sum(float(row["iter_seconds"]) for row in rows))
-        log = [{name: value for name, value in row.items() if name != "hours" and "sec" not in name} for row in rows]
-        return end, log
-
-    with tempfile.TemporaryDirectory() as top:
-        for trainer in trainers:
-            os.mkdir(os.path.join(top, trainer))
-            os.symlink(os.path.join(SRC, "baselines"), os.path.join(top, trainer, "baselines"))
-        train(top, {trainer: tiny for trainer in trainers})
-
-        # Copy each run and cut the copy back, as if it had crashed after iteration 3. Its last
-        # checkpoint is then the one from iteration 2.
-        for trainer in trainers:
-            os.chdir(os.path.join(top, trainer, "checkpoints"))
-            shutil.copytree(os.listdir(".")[0], "whole")
-            os.rename(next(name for name in os.listdir(".") if name != "whole"), "crashed")
-            os.remove("crashed/000004.ckpt")
-            with open("crashed/timing.csv") as f:
-                rows = f.readlines()[:4]
-            with open("crashed/timing.csv", "w") as f:
-                f.writelines(rows)
-        os.chdir(SRC)
-        train(top, {trainer: ["resume=checkpoints/crashed/000002.ckpt"] for trainer in trainers})
-
-        for trainer in trainers:
-            whole, continued = (look(os.path.join(top, trainer, "checkpoints", name)) for name in ("whole", "crashed"))
-            for part in ("model", "opt_state", "rng_key", "iteration", "frames"):
-                same = jax.tree_util.tree_map(np.array_equal, whole[0][part], continued[0][part])
-                assert all(jax.tree_util.tree_leaves(same)), (trainer, part)
-            assert [row["iteration"] for row in continued[1]] == ["1", "2", "3", "4", "5"], trainer
-            assert whole[1] == continued[1], trainer
+@pytest.mark.parametrize("name, value", [
+    ("env_id", "gardner_chess"), ("num_channels", 64), ("num_layers", 2), ("resnet_v2", False),
+    ("seed", 1),
+])
+def test_some_settings_cannot_change(name, value):
+    with pytest.raises(SystemExit, match=f"{name}={SETTINGS[name]}"):
+        checkpoint.settings(STOPPED, {name: value})
 
 
-if __name__ == "__main__":
-    for name, test in list(globals().items()):
-        if name.startswith("test_"):
-            test()
-            print("ok  ", name, flush=True)
+def test_a_finished_run_needs_a_higher_max_num_iters():
+    with pytest.raises(SystemExit, match="max_num_iters"):
+        checkpoint.settings({**STOPPED, "iteration": 400}, {"resume": "x"})
+
+
+def read(run):
+    """The last checkpoint of a run, and its log."""
+    with open(run / "000004.ckpt", "rb") as f:
+        end = _Unpickler(f).load()
+    with open(run / "timing.csv", newline="") as f:
+        return end, list(csv.DictReader(f))
+
+
+@pytest.mark.parametrize("command", ["train.py", "train.py env_id=chess"], ids=["5x5", "8x8"])
+def test_a_continued_run_ends_like_one_that_never_stopped(command, tmp_path):
+    script, *board = command.split()
+    shutil.copytree("baselines", tmp_path / "baselines")  # train.py looks for it where it runs
+
+    # On the CPU, because a GPU may round differently from one run to the next.
+    # The cache saves the second run from compiling everything again.
+    env = {**os.environ, "JAX_PLATFORMS": "cpu",
+           "JAX_COMPILATION_CACHE_DIR": str(tmp_path / "cache")}
+
+    def train(*settings):
+        command = [sys.executable, os.path.abspath(script), *settings]
+        subprocess.run(command, cwd=tmp_path, env=env, check=True)
+
+    train(*board, "num_channels=16", "num_layers=1", "selfplay_batch_size=8", "num_simulations=2",
+          "max_num_steps=8", "training_batch_size=16", "eval_interval=2", "max_num_iters=5")
+    [whole] = (tmp_path / "checkpoints").iterdir()
+
+    # Cut a copy back, as if it had crashed after iteration 3. Its last checkpoint is then the
+    # one from iteration 2.
+    crashed = shutil.copytree(whole, tmp_path / "checkpoints" / "crashed")
+    (crashed / "000004.ckpt").unlink()
+    timing = crashed / "timing.csv"
+    header_and_three_rows = timing.read_text().splitlines(keepends=True)[:4]
+    timing.write_text("".join(header_and_three_rows))
+    train("resume=checkpoints/crashed/000002.ckpt")  # the checkpoint has the other settings
+
+    whole_end, whole_log = read(whole)
+    crashed_end, crashed_log = read(crashed)
+    for part in ("model", "opt_state", "rng_key", "iteration", "frames"):
+        same = jax.tree_util.tree_map(np.array_equal, whole_end[part], crashed_end[part])
+        assert all(jax.tree_util.tree_leaves(same)), part
+    assert [row["iteration"] for row in crashed_log] == ["1", "2", "3", "4", "5"]
+    for log in (whole_log, crashed_log):
+        # "hours" goes on counting after a stop, so the last one covers every iteration.
+        seconds = sum(float(row["iter_seconds"]) for row in log)
+        assert float(log[-1]["hours"]) * 3600 == pytest.approx(seconds)
+        for row in log:
+            # No two runs are equally fast.
+            del row["hours"], row["iter_seconds"], row["frames_per_sec"]
+    assert whole_log == crashed_log
