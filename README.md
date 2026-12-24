@@ -105,12 +105,31 @@ change.
 A crash costs at most `eval_interval` iterations: five for 5×5, ten for 8×8. On Weights & Biases, the
 continued part is a run of its own.
 
+### Compare two checkpoints
+
+```bash
+python match.py checkpoints/<run>/000400.ckpt checkpoints/<run>/000100.ckpt
+```
+
+The two networks play 100 games, looking ahead 32 times before every move. Every game starts with a few
+random moves, because otherwise they would all be the same. Each of these openings is played twice,
+with the colors swapped. On four CPU cores this takes a few minutes for 5×5, and up to half an hour for
+full chess.
+
+At the end you see the score, and whether it can be luck. One network only counts as stronger if two
+equal ones would differ that much in at most 5% of matches. More `--openings` can settle a close match,
+but choose the number beforehand. Adding more until one network counts as stronger makes a wrong
+answer about three times as likely.
+
+To see whether your 5×5 network beats the pgx baseline, let it play `baselines/gardner_chess_v0.ckpt`.
+
 ## How it fits together
 
 ```text
 src/
   train.py               the trainer: self-play, search, learn, repeat
   checkpoint.py          saves a run, and continues a stopped one
+  match.py               plays two checkpoints against each other
   network.py             the network
   baselines/             the pgx baseline, a trained 5x5 network
 
@@ -160,7 +179,7 @@ NeurIPS 2023). `train.py` began as its AlphaZero example, which searches with Gu
 [mctx](https://github.com/google-deepmind/mctx). Added here are full chess, continuing a stopped run,
 the timing log and the final picture. `network.py` comes from the same example.
 
-The other long-term goal is to compare CPU and GPU performance, and how speed changes with batch size
-and the number of simulations. That is what `timing.csv` is for.
+Another goal is to compare CPU and GPU performance, and how speed changes with batch size and the
+number of simulations. That is what `timing.csv` is for.
 
 The typefaces are Libre Franklin, Nanum Pen Script and DotGothic16, under the SIL Open Font License.

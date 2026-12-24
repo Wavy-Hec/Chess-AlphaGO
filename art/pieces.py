@@ -154,11 +154,11 @@ HEAD = [
 
 def smooth_line(points):
     """A curve that passes through every point (Catmull-Rom)."""
-    points = np.array([points[0], *points, points[-1]])  # so the ends have neighbours too
+    points = np.array([points[0], *points, points[-1]])  # so the ends have neighbors too
     t = np.linspace(0, 1, 14, endpoint=False)[:, None]
     stretches = []
     for a, b, c, d in zip(points, points[1:], points[2:], points[3:]):
-        # This stretch runs from b to c. The neighbours, a and d, decide how it bends.
+        # This stretch runs from b to c. The neighbors, a and d, decide how it bends.
         stretches.append(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t**2
                                 + (3 * b - a - 3 * c + d) * t**3))
     return np.concatenate(stretches)

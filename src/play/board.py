@@ -78,8 +78,8 @@ class Board:
 
     def start(self):
         # pgx also numbers the players and hands out White at random. This file ignores the
-        # numbers and asks whose turn it is. Only the search in agent.py needs them, to look
-        # up who a reward belongs to.
+        # numbers and asks whose turn it is. agent.py and match.py need them, to look up who a
+        # reward belongs to.
         return self._init(jax.random.PRNGKey(0))
 
     def turn(self, state) -> str:

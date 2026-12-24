@@ -81,7 +81,8 @@ class Agent:
         self.board = Board(env_id)
         self.weights = weights
         self.net = _build_network(self.board.env.num_actions, settings)
-        # Compiled once for each number of simulations (its third argument), then reused.
+        # Compiled once for each number of simulations (its third argument) and of positions,
+        # then reused.
         self._compiled_search = jax.jit(self._search, static_argnums=2)
 
     @classmethod
@@ -127,6 +128,7 @@ class Agent:
         return judgement, state
 
     def _search(self, weights, state, simulations: int):
+        """Choose a move in every position of a batch, and return the numbers behind it."""
         logits, value = self._predict(weights, state)
         instinct = jax.nn.softmax(logits)
         if simulations == 0:
@@ -148,18 +150,29 @@ class Agent:
             invalid_actions=~state.legal_action_mask,
             gumbel_scale=0.0,  # training adds noise here to explore. A real game should not.
         )
+        # The one rule added on top of the search: play a checkmate that it has tried. On its
+        # own the search weighs results against instinct, and may put the checkmate off. Only
+        # checkmate has a reward of 1, and moves it has not tried have a reward of 0.
+        mates = out.search_tree.children_rewards[:, out.search_tree.ROOT_INDEX] == 1
+        found, mate = mates.any(axis=-1), mates.argmax(axis=-1)
+        only_mate = jax.nn.one_hot(mate, mates.shape[-1])
+
         tree = out.search_tree.summary()
         return {
             # The best of the moves it tried most often. Now and then that is not the move
             # with the biggest "settled".
-            "action": out.action,
+            "action": jnp.where(found, mate, out.action),
             "value": value,
             "instinct": instinct,
             # The first instinct corrected by what the search found, not a count of visits.
-            "settled": out.action_weights,
+            "settled": jnp.where(found[:, None], only_mate, out.action_weights),
             "visits": tree.visit_counts,
             "expects": tree.qvalues,
         }
+
+    def choose(self, states, simulations: int):
+        """The move it plays in each of a batch of positions, as pgx numbers the moves."""
+        return self._compiled_search(self.weights, states, simulations)["action"]
 
     def think(self, state, simulations: int) -> dict:
         """Choose a move, and say what was considered on the way.
@@ -167,7 +180,7 @@ class Agent:
         `simulations` is how many times it may look ahead first. With 0 it plays on
         instinct. Every number is from the network's own point of view.
         """
-        batch = jax.tree_util.tree_map(lambda x: x[None], state)  # the network expects a batch
+        batch = jax.tree.map(lambda x: x[None], state)  # the network expects a batch
         out = jax.device_get(self._compiled_search(self.weights, batch, simulations))
         out = {key: value[0] for key, value in out.items()}
 
@@ -183,15 +196,6 @@ class Agent:
             }
             for move, action in self.board.moves(state).items()
         ]
-
-        # The one rule added on top of the search. It weighs results against instinct, so on
-        # its own it may put off a checkmate that it has already tried. Play that instead.
-        mates = [option for option in options
-                 if option["notation"].endswith("#") and option["expects"] is not None]
-        if mates:
-            for option in options:
-                option["played"] = option is mates[0]
-                option["settled"] = float(option["played"])
 
         options.sort(key=lambda option: option["settled"], reverse=True)
         played = next(option for option in options if option["played"])

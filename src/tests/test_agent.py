@@ -44,7 +44,8 @@ def test_it_plays_a_checkmate_that_it_finds(agent, fen):
 
 
 def test_random_numbers_repeat():
-    # Training needs them. NVIDIA warned in early 2025 that JAX's did not repeat on 50-series GPUs.
+    # Training needs them. In early 2025 NVIDIA warned that they did not on 50-series GPUs:
+    # https://docs.nvidia.com/deeplearning/frameworks/jax-release-notes/rel-25-01.html
     draw = jax.jit(lambda key: jax.random.bits(key, (1 << 20,)))
     for _ in range(50):
         numbers = np.asarray(draw(jax.random.PRNGKey(0)))

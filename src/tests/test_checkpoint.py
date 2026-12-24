@@ -99,8 +99,8 @@ def test_a_continued_run_ends_like_one_that_never_stopped(command, tmp_path):
     whole_end, whole_log = read(whole)
     crashed_end, crashed_log = read(crashed)
     for part in ("model", "opt_state", "rng_key", "iteration", "frames"):
-        same = jax.tree_util.tree_map(np.array_equal, whole_end[part], crashed_end[part])
-        assert all(jax.tree_util.tree_leaves(same)), part
+        same = jax.tree.map(np.array_equal, whole_end[part], crashed_end[part])
+        assert all(jax.tree.leaves(same)), part
     assert [row["iteration"] for row in crashed_log] == ["1", "2", "3", "4", "5"]
     for log in (whole_log, crashed_log):
         # "hours" goes on counting after a stop, so the last one covers every iteration.
