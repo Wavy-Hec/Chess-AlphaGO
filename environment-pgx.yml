@@ -7,20 +7,20 @@ dependencies:
   - python=3.12
   - pip
   - pip:
-      # --- core RL / training stack (used by train.py, train_chess.py, agent.py) ---
-      # This runs on the processor. To use an NVIDIA card, see "Train on an NVIDIA card" in
-      # the README. If you change the version, change it there too.
+      # This is JAX for the CPU. For an NVIDIA GPU, see "Use an NVIDIA GPU" in the README, and if
+      # you change the version, change it there too.
       - jax==0.12.2
       - dm-haiku
       - mctx
       - optax
-      # pinned because src/play/board.py reads pgx's internal tables. After upgrading, run the tests.
+      # pinned, because src/play/board.py reads pgx's internal tables. After upgrading, run the tests.
       - pgx==2.6.0
       - omegaconf
       - pydantic
       - wandb
-      # --- serving / play layer (src/play) ---
+      # the page
       - fastapi
       - "uvicorn[standard]"
-      # --- tests: full chess is checked against python-chess ---
+      # the tests, which check full chess against python-chess
+      - pytest
       - chess

@@ -11,19 +11,37 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# This is the AlphaZero example of pgx (examples/alphazero/train.py), changed for this project. It
+# also trains full chess, continues stopped runs, writes timing.csv, leaves illegal moves out of
+# the evaluation, and draws the end of one game.
 
-import datetime
+"""Trains a network to play chess the way AlphaZero does: by playing against itself.
+
+    python train.py                                        # 5x5 chess
+    python train.py env_id=chess                           # full 8x8 chess
+    python train.py num_simulations=64 max_num_iters=800   # any setting in Config
+    python train.py resume=checkpoints/<run>/000120.ckpt   # continue a stopped run
+
+Every iteration has three steps:
+
+    selfplay    play many games at once, with a search before every move
+    who_won     give every position the result of its game
+    train       teach the network to predict what the search chose, and who won
+
+Every few iterations the network is saved, and evaluate() measures it.
+"""
+
 import os
 import time
 from functools import partial
-from typing import NamedTuple
-
-import csv  # <-- added for timing logs
+from typing import Literal, NamedTuple
 
 import haiku as hk
 import jax
 import jax.numpy as jnp
 import mctx
+import numpy as np
 import optax
 import pgx
 import wandb
@@ -34,419 +52,346 @@ from pydantic import BaseModel
 import checkpoint
 from network import AZNet
 
-devices = jax.local_devices()
-num_devices = len(devices)
 
+class Config(BaseModel, extra="forbid"):  # so that a misspelled setting is an error
+    """Every setting, with its default for 5x5.
 
-class Config(BaseModel):
-    env_id: pgx.EnvId = "gardner_chess"
-    seed: int = 0
+    Checkpoints contain one of these, and only open while the class has this name.
+    """
+
+    env_id: Literal["gardner_chess", "chess"] = "gardner_chess"  # 5x5 or 8x8
+    seed: int = 0  # for the games. The network always starts from the same weights.
     max_num_iters: int = 400
-    # network params
+    # the network
     num_channels: int = 128
-    num_layers: int = 6
-    resnet_v2: bool = True
-    # selfplay params
-    selfplay_batch_size: int = 1024
-    num_simulations: int = 32
-    max_num_steps: int = 256
-    # training params
-    training_batch_size: int = 4096
+    num_layers: int = 6  # residual blocks
+    resnet_v2: bool = True  # batch norm before each convolution instead of after it
+    # self-play
+    selfplay_batch_size: int = 1024  # games at the same time
+    max_num_steps: int = 256  # moves in each of them, every iteration
+    num_simulations: int = 32  # how many times the search looks ahead before a move
+    # learning
+    training_batch_size: int = 4096  # has to divide selfplay_batch_size * max_num_steps
     learning_rate: float = 0.001
-    # eval params
-    eval_interval: int = 5
-    # continue a stopped run from this checkpoint
-    resume: str = ""
-
-    class Config:
-        extra = "forbid"
+    # saving and measuring
+    eval_interval: int = 5  # iterations between checkpoints
+    use_wandb: bool = False  # also log to Weights & Biases, which needs an account
+    resume: str = ""  # the checkpoint to continue from
 
 
-conf_dict = OmegaConf.from_cli()
-stopped = None  # the run to continue, if there is one
-if "resume" in conf_dict:
-    stopped = checkpoint.load(conf_dict.resume)
-    conf_dict = checkpoint.settings(stopped, conf_dict)
-config: Config = Config(**conf_dict)
+# One position of full chess takes three times the memory, so fewer games fit on the GPU at the
+# same time. And there is more to learn.
+CHESS_DEFAULTS = {
+    "max_num_iters": 2000,
+    "selfplay_batch_size": 256,
+    "training_batch_size": 1024,
+    "eval_interval": 10,
+}
+
+typed = OmegaConf.from_cli()
+stopped = checkpoint.load(typed.resume) if "resume" in typed else None
+if stopped:
+    config = Config(**checkpoint.settings(stopped, typed))
+elif typed.get("env_id") == "chess":
+    config = Config(**{**CHESS_DEFAULTS, **typed})
+else:
+    config = Config(**typed)
 print(config)
 
 env = pgx.make(config.env_id)
-baseline = pgx.make_baseline_model(config.env_id + "_v0")
+num_devices = jax.local_device_count()
+games_per_device = config.selfplay_batch_size // num_devices
 
 
-def forward_fn(x, is_eval=False):
+def forward_fn(observation, is_training):
     net = AZNet(
         num_actions=env.num_actions,
         num_channels=config.num_channels,
         num_blocks=config.num_layers,
         resnet_v2=config.resnet_v2,
     )
-    policy_out, value_out = net(x, is_training=not is_eval, test_local_stats=False)
-    return policy_out, value_out
+    return net(observation, is_training=is_training, test_local_stats=False)
 
 
+# forward.init makes a model and forward.apply runs it. A model is a pair: the weights, and the
+# running averages of batch norm.
 forward = hk.without_apply_rng(hk.transform_with_state(forward_fn))
-optimizer = optax.adam(learning_rate=config.learning_rate)
+optimizer = optax.adam(config.learning_rate)
 
 
-def recurrent_fn(model, rng_key: jnp.ndarray, action: jnp.ndarray, state: pgx.State):
-    # model: params
-    # state: embedding
-    del rng_key
-    model_params, model_state = model
+def predict(model, state):
+    """Ask the network: a score for every move, and the result it expects, from -1 to 1."""
+    (logits, value), _ = forward.apply(*model, state.observation, is_training=False)
+    return logits, value
 
-    current_player = state.current_player
+
+def mask_illegal(logits, state):
+    """Give illegal moves the lowest score there is, so that they are never chosen."""
+    logits = logits - logits.max(axis=-1, keepdims=True)  # as mctx does at the root
+    return jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
+
+
+def look_ahead(model, rng_key, action, state):
+    """One step of the search: try a move, and ask the network about the position after it.
+
+    mctx decides the arguments. rng_key is there for games with dice.
+    """
+    mover = state.current_player
     state = jax.vmap(env.step)(state, action)
-
-    (logits, value), _ = forward.apply(model_params, model_state, state.observation, is_eval=True)
-    # mask invalid actions
-    logits = logits - jnp.max(logits, axis=-1, keepdims=True)
-    logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
-
-    reward = state.rewards[jnp.arange(state.rewards.shape[0]), current_player]
-    value = jnp.where(state.terminated, 0.0, value)
-    discount = -1.0 * jnp.ones_like(value)
-    discount = jnp.where(state.terminated, 0.0, discount)
-
-    recurrent_fn_output = mctx.RecurrentFnOutput(
-        reward=reward,
-        discount=discount,
-        prior_logits=logits,
-        value=value,
+    logits, value = predict(model, state)
+    output = mctx.RecurrentFnOutput(
+        reward=state.rewards[jnp.arange(games_per_device), mover],
+        # The value is the next player's view, and what is good for them is bad for the mover,
+        # hence -1. Nothing follows a finished game, hence 0.
+        discount=jnp.where(state.terminated, 0.0, -1.0),
+        prior_logits=mask_illegal(logits, state),
+        value=jnp.where(state.terminated, 0.0, value),
     )
-    return recurrent_fn_output, state
-
-
-class SelfplayOutput(NamedTuple):
-    obs: jnp.ndarray
-    reward: jnp.ndarray
-    terminated: jnp.ndarray
-    action_weights: jnp.ndarray
-    discount: jnp.ndarray
+    return output, state
 
 
 @jax.pmap
-def selfplay(model, rng_key: jnp.ndarray) -> SelfplayOutput:
-    model_params, model_state = model
-    batch_size = config.selfplay_batch_size // num_devices
+def selfplay(model, rng_key):
+    """Play max_num_steps moves in every game. Where a game ends, a new one starts.
 
-    def step_fn(state, key) -> SelfplayOutput:
-        key1, key2 = jax.random.split(key)
-        observation = state.observation
+    Returns four things for every move: the position before it, how much the search liked each
+    possible move, the reward of the player who moved, and whether the game ended.
+    """
 
-        (logits, value), _ = forward.apply(
-            model_params, model_state, state.observation, is_eval=True
-        )
-        root = mctx.RootFnOutput(prior_logits=logits, value=value, embedding=state)
-
-        policy_output = mctx.gumbel_muzero_policy(
+    def play_move(state, key):
+        search_key, reset_key = jax.random.split(key)
+        logits, value = predict(model, state)
+        search = mctx.gumbel_muzero_policy(
             params=model,
-            rng_key=key1,
-            root=root,
-            recurrent_fn=recurrent_fn,
+            rng_key=search_key,
+            root=mctx.RootFnOutput(prior_logits=logits, value=value, embedding=state),
+            recurrent_fn=look_ahead,
             num_simulations=config.num_simulations,
             invalid_actions=~state.legal_action_mask,
-            qtransform=mctx.qtransform_completed_by_mix_value,
-            gumbel_scale=1.0,
+            gumbel_scale=1.0,  # noise, so that it also tries moves it does not believe in
         )
-        actor = state.current_player
-        keys = jax.random.split(key2, batch_size)
-        state = jax.vmap(auto_reset(env.step, env.init))(state, policy_output.action, keys)
-        discount = -1.0 * jnp.ones_like(value)
-        discount = jnp.where(state.terminated, 0.0, discount)
-        return state, SelfplayOutput(
-            obs=observation,
-            action_weights=policy_output.action_weights,
-            reward=state.rewards[jnp.arange(state.rewards.shape[0]), actor],
-            terminated=state.terminated,
-            discount=discount,
-        )
+        reset_keys = jax.random.split(reset_key, games_per_device)
+        after = jax.vmap(auto_reset(env.step, env.init))(state, search.action, reset_keys)
+        reward = after.rewards[jnp.arange(games_per_device), state.current_player]
+        return after, (state.observation, search.action_weights, reward, after.terminated)
 
-    # Run selfplay for max_num_steps by batch
     rng_key, sub_key = jax.random.split(rng_key)
-    keys = jax.random.split(sub_key, batch_size)
-    state = jax.vmap(env.init)(keys)
-    key_seq = jax.random.split(rng_key, config.max_num_steps)
-    _, data = jax.lax.scan(step_fn, state, key_seq)
-
-    return data
+    state = jax.vmap(env.init)(jax.random.split(sub_key, games_per_device))
+    # scan is a for loop that JAX can compile. It passes the state on and collects the rest.
+    _, moves = jax.lax.scan(play_move, state, jax.random.split(rng_key, config.max_num_steps))
+    return moves
 
 
-class Sample(NamedTuple):
-    obs: jnp.ndarray
-    policy_tgt: jnp.ndarray
-    value_tgt: jnp.ndarray
-    mask: jnp.ndarray
+def who_won(reward, terminated):
+    """The result of its game for every position, seen by the player to move: 1, 0 or -1.
+
+    The reward comes with the last move of a game, so go back from the last move to the first and
+    pass the result on. The arrays are (device, move, game), so [:, i] is move i of every game.
+    Self-play stops in the middle of the last games. Their positions are not `finished`.
+    """
+    result, finished = reward.copy(), terminated.copy()
+    for i in reversed(range(config.max_num_steps - 1)):
+        # The next move was the opponent's, and their win is this player's loss.
+        result[:, i] = np.where(terminated[:, i], reward[:, i], -result[:, i + 1])
+        finished[:, i] |= finished[:, i + 1]
+    return result, finished
 
 
-@jax.pmap
-def compute_loss_input(data: SelfplayOutput) -> Sample:
-    batch_size = config.selfplay_batch_size // num_devices
-    # If episode is truncated, there is no value target
-    # So when we compute value loss, we need to mask it
-    value_mask = jnp.cumsum(data.terminated[::-1, :], axis=0)[::-1, :] >= 1
+class Samples(NamedTuple):
+    """Positions, and what the network should have said about them."""
 
-    # Compute value target
-    def body_fn(carry, i):
-        ix = config.max_num_steps - i - 1
-        v = data.reward[ix] + data.discount[ix] * carry
-        return v, v
+    observation: np.ndarray
+    policy_target: np.ndarray  # how much the search liked each move
+    value_target: np.ndarray  # the result for the player to move
+    finished: np.ndarray  # False where nobody knows the result
 
-    _, value_tgt = jax.lax.scan(
-        body_fn,
-        jnp.zeros(batch_size),
-        jnp.arange(config.max_num_steps),
+
+def loss_fn(params, averages, samples):
+    """How far the network is from what the search chose, and from who really won."""
+    (logits, value), averages = forward.apply(
+        params, averages, samples.observation, is_training=True
     )
-    value_tgt = value_tgt[::-1, :]
+    policy_loss = optax.softmax_cross_entropy(logits, samples.policy_target).mean()
+    value_loss = (optax.l2_loss(value, samples.value_target) * samples.finished).mean()
+    return policy_loss + value_loss, (averages, policy_loss, value_loss)
 
-    return Sample(
-        obs=data.obs,
-        policy_tgt=data.action_weights,
-        value_tgt=value_tgt,
-        mask=value_mask,
+
+@partial(jax.pmap, axis_name="device")
+def train(model, opt_state, samples):
+    """Change the network a little, so that it does better on these samples."""
+    params, averages = model
+    grads, (averages, policy_loss, value_loss) = jax.grad(loss_fn, has_aux=True)(
+        params, averages, samples
     )
-
-
-def loss_fn(model_params, model_state, samples: Sample):
-    (logits, value), model_state = forward.apply(
-        model_params, model_state, samples.obs, is_eval=False
-    )
-
-    policy_loss = optax.softmax_cross_entropy(logits, samples.policy_tgt)
-    policy_loss = jnp.mean(policy_loss)
-
-    value_loss = optax.l2_loss(value, samples.value_tgt)
-    value_loss = jnp.mean(value_loss * samples.mask)  # mask if the episode is truncated
-
-    return policy_loss + value_loss, (model_state, policy_loss, value_loss)
-
-
-@partial(jax.pmap, axis_name="i")
-def train(model, opt_state, data: Sample):
-    model_params, model_state = model
-    grads, (model_state, policy_loss, value_loss) = jax.grad(loss_fn, has_aux=True)(
-        model_params, model_state, data
-    )
-    grads = jax.lax.pmean(grads, axis_name="i")
+    grads = jax.lax.pmean(grads, axis_name="device")  # so that every copy changes the same way
     updates, opt_state = optimizer.update(grads, opt_state)
-    model_params = optax.apply_updates(model_params, updates)
-    model = (model_params, model_state)
-    return model, opt_state, policy_loss, value_loss
+    params = optax.apply_updates(params, updates)
+    return (params, averages), opt_state, policy_loss, value_loss
+
+
+# pgx publishes a trained network for 5x5. It has none for full chess, so there the opponent plays
+# random legal moves.
+baseline = pgx.make_baseline_model("gardner_chess_v0") if config.env_id == "gardner_chess" else None
 
 
 @jax.pmap
-def evaluate(rng_key, my_model):
-    """A simplified evaluation by sampling. Only for debugging. 
-    Please use MCTS and run tournaments for serious evaluation."""
-    my_player = 0
-    my_model_params, my_model_state = my_model
+def evaluate(model, rng_key):
+    """Play against the opponent. Returns 1, 0 or -1 for every game.
 
-    key, subkey = jax.random.split(rng_key)
-    batch_size = config.selfplay_batch_size // num_devices
-    keys = jax.random.split(subkey, batch_size)
-    state = jax.vmap(env.init)(keys)
+    Nobody looks ahead here. Both sides pick a move at random, with a better chance for the moves
+    they like better, because otherwise every game would be the same. So this shows whether the
+    network makes progress, not how well it plays with a search.
+    """
+    rng_key, sub_key = jax.random.split(rng_key)
+    state = jax.vmap(env.init)(jax.random.split(sub_key, games_per_device))
 
-    def body_fn(val):
-        key, state, R = val
-        (my_logits, _), _ = forward.apply(
-            my_model_params, my_model_state, state.observation, is_eval=True
-        )
-        opp_logits, _ = baseline(state.observation)
-        is_my_turn = (state.current_player == my_player).reshape((-1, 1))
-        logits = jnp.where(is_my_turn, my_logits, opp_logits)
-        key, subkey = jax.random.split(key)
-        action = jax.random.categorical(subkey, logits, axis=-1)
-        state = jax.vmap(env.step)(state, action)
-        R = R + state.rewards[jnp.arange(batch_size), my_player]
-        return (key, state, R)
+    def play_move(carry):
+        key, state, result = carry
+        key, sub_key = jax.random.split(key)
+        my_logits, _ = predict(model, state)
+        if baseline:
+            their_logits, _ = baseline(state.observation)
+        else:
+            their_logits = jnp.zeros_like(my_logits)  # the same chance for every legal move
+        # The network is player 0, who has White in some games and Black in others.
+        my_turn = state.current_player[:, None] == 0
+        logits = mask_illegal(jnp.where(my_turn, my_logits, their_logits), state)
+        state = jax.vmap(env.step)(state, jax.random.categorical(sub_key, logits))
+        return key, state, result + state.rewards[:, 0]  # only the last move has a reward
 
-    _, _, R = jax.lax.while_loop(
-        lambda x: ~(x[1].terminated.all()), body_fn, (key, state, jnp.zeros(batch_size))
-    )
-    return R
+    def still_playing(carry):
+        _, state, _ = carry
+        return ~state.terminated.all()
 
-
-def render_one_game_svg(model_0, out_path: str):
-    """Play a single game with the trained model (no MCTS) and save final board as SVG."""
-    model_params, model_state = model_0
-
-    key = jax.random.PRNGKey(config.seed + 123)
-    state = env.init(key)
-
-    # Compile both once. Uncompiled, every move keeps some memory, and a long game crashes.
-    judge = jax.jit(partial(forward.apply, is_eval=True))
-    step = jax.jit(env.step)
-
-    # Play until termination (single environment, no pmap)
-    while not bool(state.terminated):
-        # Forward pass with batch dimension 1
-        (logits, value), _ = judge(model_params, model_state, state.observation[None, ...])
-        logits = logits[0]
-        # Mask illegal actions
-        logits = logits - jnp.max(logits)
-        logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
-        # Greedy action (could also sample)
-        action = int(jnp.argmax(logits))
-        state = step(state, action)
-
-    # Ensure directory exists
-    dirpath = os.path.dirname(out_path)
-    if dirpath:
-        os.makedirs(dirpath, exist_ok=True)
-    state.save_svg(out_path, color_theme="dark", scale=2.0)
-    print(f"[render] Saved final board to {out_path}")
+    start = (rng_key, state, jnp.zeros(games_per_device))
+    _, _, result = jax.lax.while_loop(still_playing, play_move, start)
+    return result
 
 
-if __name__ == "__main__":
-    wandb.init(project="pgx-az", config=config.model_dump())
+def draw_last_position(model, path):
+    """Play one game, always the move with the highest score, and draw how it ends."""
 
-    # Initialize model and opt_state
-    dummy_state = jax.vmap(env.init)(jax.random.split(jax.random.PRNGKey(0), 2))
-    dummy_input = dummy_state.observation
-    if stopped:  # carry on where that run was, in the same folder
-        ckpt_dir = os.path.dirname(config.resume)
+    def play_move(state):
+        logits, _ = predict(model, state)
+        return jax.vmap(env.step)(state, mask_illegal(logits, state).argmax(axis=-1))
+
+    state = jax.vmap(env.init)(jax.random.PRNGKey(0)[None])  # the network expects a batch
+    state = jax.lax.while_loop(lambda state: ~state.terminated.all(), play_move, state)
+    state.save_svg(path, color_theme="dark", scale=2.0)
+
+
+def first_copy(tree):
+    """What the first device has, as ordinary arrays."""
+    return jax.device_get(jax.tree.map(lambda x: x[0], tree))
+
+
+def main():
+    if stopped:  # go on where that run was, in the same folder
+        folder = os.path.dirname(config.resume)
         model, opt_state, rng_key = stopped["model"], stopped["opt_state"], stopped["rng_key"]
         iteration, frames, hours = stopped["iteration"], stopped["frames"], stopped["hours"]
     else:
-        now = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-        ckpt_dir = os.path.join("checkpoints", f"{config.env_id}_{now}")
-        os.makedirs(ckpt_dir, exist_ok=True)
-        model = forward.init(jax.random.PRNGKey(0), dummy_input)  # (params, state)
-        opt_state = optimizer.init(params=model[0])
+        folder = os.path.join("checkpoints", f"{config.env_id}_{time.strftime('%Y%m%d%H%M%S')}")
+        os.makedirs(folder)
+        example = jax.vmap(env.init)(jax.random.split(jax.random.PRNGKey(0), 2)).observation
+        model = forward.init(jax.random.PRNGKey(0), example, is_training=True)
+        opt_state = optimizer.init(model[0])
         rng_key = jax.random.PRNGKey(config.seed)
         iteration, frames, hours = 0, 0, 0.0
+    print(f"Saving this run in {folder}. JAX compiles first, so the start takes a while.")
 
-    # pmap wants one copy per device, stacked along a new first axis.
-    model, opt_state = jax.tree_util.tree_map(lambda x: jnp.stack([x] * num_devices), (model, opt_state))
-
-    # NEW: timing CSV for plotting throughput / losses
-    timing_file = checkpoint.open_log(
-        os.path.join(ckpt_dir, "timing.csv"),
-        [
-            "iteration",
-            "hours",
-            "frames",
-            "iter_frames",
-            "iter_seconds",
-            "frames_per_sec",
-            "policy_loss",
-            "value_loss",
-        ],
-        iteration,
+    # Give every device a copy. pmap makes them, with the same axis name as train, so that they
+    # are placed like the ones train returns. Otherwise JAX would compile everything twice.
+    model, opt_state = jax.pmap(lambda _: (model, opt_state), axis_name="device")(
+        jnp.arange(num_devices)
     )
-    timing_writer = csv.writer(timing_file)
 
-    # Initialize logging dict
-    log = {"iteration": iteration, "hours": hours, "frames": frames}
+    columns = ["iteration", "hours", "frames", "iter_frames", "iter_seconds", "frames_per_sec",
+               "policy_loss", "value_loss", "win_rate", "draw_rate"]
+    timing = checkpoint.open_log(os.path.join(folder, "timing.csv"), columns, iteration)
+    wandb.init(
+        project="pgx-az",
+        config=config.model_dump(),
+        mode=None if config.use_wandb else "disabled",
+    )
+    measured = {}  # what the last evaluation found
 
     while True:
         if iteration % config.eval_interval == 0:
-            # Store checkpoints, before anything else happens in this iteration. The one this run
-            # continues from stays as it is, in case a setting typed now turns out not to work.
-            if not stopped or iteration > stopped["iteration"]:
-                model_0, opt_state_0 = jax.tree_util.tree_map(lambda x: x[0], (model, opt_state))
-                checkpoint.save(
-                    os.path.join(ckpt_dir, f"{iteration:06d}.ckpt"),
-                    {
-                        "config": config,
-                        "rng_key": rng_key,
-                        "model": jax.device_get(model_0),
-                        "opt_state": jax.device_get(opt_state_0),
-                        "iteration": iteration,
-                        "frames": frames,
-                        "hours": hours,
-                        "pgx.__version__": pgx.__version__,
-                        "env_id": env.id,
-                        "env_version": env.version,
-                    },
-                )
+            # Save, before anything else happens, so that a continued run starts right here. It
+            # finds its own checkpoint in place, and leaves it alone in case a new setting fails.
+            path = os.path.join(folder, f"{iteration:06d}.ckpt")
+            if not os.path.exists(path):
+                checkpoint.save(path, {
+                    "config": config,
+                    "env_id": env.id,
+                    "env_version": env.version,
+                    "pgx.__version__": pgx.__version__,
+                    "model": first_copy(model),
+                    "opt_state": first_copy(opt_state),
+                    "rng_key": rng_key,
+                    "iteration": iteration,
+                    "frames": frames,
+                    "hours": hours,
+                })
 
-            # Evaluation
-            rng_key, subkey = jax.random.split(rng_key)
-            keys = jax.random.split(subkey, num_devices)
-            R = evaluate(keys, model)
-            log.update(
-                {
-                    f"eval/vs_baseline/avg_R": R.mean().item(),
-                    f"eval/vs_baseline/win_rate": ((R == 1).sum() / R.size).item(),
-                    f"eval/vs_baseline/draw_rate": ((R == 0).sum() / R.size).item(),
-                    f"eval/vs_baseline/lose_rate": ((R == -1).sum() / R.size).item(),
-                }
-            )
+            # Measure
+            rng_key, sub_key = jax.random.split(rng_key)
+            result = evaluate(model, jax.random.split(sub_key, num_devices))
+            measured = {
+                "win_rate": (result == 1).mean().item(),
+                "draw_rate": (result == 0).mean().item(),
+            }
+            print(f"Against {'the pgx baseline' if baseline else 'random moves'}: "
+                  f"{measured['win_rate']:.0%} won, {measured['draw_rate']:.0%} drawn")
 
-        print(log)
-        wandb.log(log)
-
-        if iteration >= config.max_num_iters:
+        if iteration == config.max_num_iters:
             break
-
         iteration += 1
-        log = {"iteration": iteration}
-        st = time.time()
+        started = time.time()
 
-        # Selfplay
-        rng_key, subkey = jax.random.split(rng_key)
-        keys = jax.random.split(subkey, num_devices)
-        data: SelfplayOutput = selfplay(model, keys)
-        samples: Sample = compute_loss_input(data)
+        # Play
+        rng_key, sub_key = jax.random.split(rng_key)
+        moves = jax.device_get(selfplay(model, jax.random.split(sub_key, num_devices)))
+        observation, action_weights, reward, terminated = moves
+        samples = Samples(observation, action_weights, *who_won(reward, terminated))
+        # (device, move, game, ...) becomes one long row of positions
+        samples = jax.tree.map(lambda x: x.reshape(-1, *x.shape[3:]), samples)
+        iter_frames = len(samples.finished)
 
-        # Shuffle samples and make minibatches
-        samples = jax.device_get(samples)  # (#devices, batch, max_num_steps, ...)
-        # frames in this iteration
-        iter_frames = samples.obs.shape[0] * samples.obs.shape[1] * samples.obs.shape[2]
-        frames += iter_frames
-        samples = jax.tree_util.tree_map(lambda x: x.reshape((-1, *x.shape[3:])), samples)
-        rng_key, subkey = jax.random.split(rng_key)
-        ixs = jax.random.permutation(subkey, jnp.arange(samples.obs.shape[0]))
-        samples = jax.tree_util.tree_map(lambda x: x[ixs], samples)  # shuffle
-        num_updates = samples.obs.shape[0] // config.training_batch_size
-        minibatches = jax.tree_util.tree_map(
-            lambda x: x.reshape((num_updates, num_devices, -1) + x.shape[1:]), samples
-        )
-
-        # Training
+        # Learn, in random order, because positions from the same game are too much alike
+        rng_key, sub_key = jax.random.split(rng_key)
+        order = jax.device_get(jax.random.permutation(sub_key, iter_frames))
+        num_updates = iter_frames // config.training_batch_size
         policy_losses, value_losses = [], []
-        for i in range(num_updates):
-            minibatch: Sample = jax.tree_util.tree_map(lambda x: x[i], minibatches)
+        for chosen in order.reshape(num_updates, num_devices, -1):
+            minibatch = jax.tree.map(lambda x: x[chosen], samples)
             model, opt_state, policy_loss, value_loss = train(model, opt_state, minibatch)
             policy_losses.append(policy_loss.mean().item())
             value_losses.append(value_loss.mean().item())
-        policy_loss = sum(policy_losses) / len(policy_losses)
-        value_loss = sum(value_losses) / len(value_losses)
 
-        et = time.time()
-        iter_seconds = et - st
-        hours += iter_seconds / 3600.0
-        frames_per_sec = iter_frames / max(iter_seconds, 1e-8)
+        iter_seconds = time.time() - started
+        hours += iter_seconds / 3600
+        frames += iter_frames
+        row = {
+            "iteration": iteration,
+            "hours": hours,
+            "frames": frames,
+            "iter_frames": iter_frames,
+            "iter_seconds": iter_seconds,
+            "frames_per_sec": iter_frames / iter_seconds,
+            "policy_loss": sum(policy_losses) / num_updates,
+            "value_loss": sum(value_losses) / num_updates,
+            **measured,
+        }
+        print(f"Iteration {iteration} of {config.max_num_iters}: "
+              f"policy loss {row['policy_loss']:.3f}, value loss {row['value_loss']:.3f}, "
+              f"{row['frames_per_sec']:,.0f} frames per second")
+        timing.writerow(row)
+        wandb.log(row)
 
-        log.update(
-            {
-                "train/policy_loss": policy_loss,
-                "train/value_loss": value_loss,
-                "hours": hours,
-                "frames": frames,
-            }
-        )
+    draw_last_position(first_copy(model), os.path.join(folder, f"{config.env_id}_final.svg"))
 
-        # Write timing row for this iteration
-        timing_writer.writerow(
-            [
-                iteration,
-                hours,
-                frames,
-                iter_frames,
-                iter_seconds,
-                frames_per_sec,
-                policy_loss,
-                value_loss,
-            ]
-        )
-        timing_file.flush()  # so a run that is cut short keeps its log
 
-    # Close timing file
-    timing_file.close()
-
-    # Get single-device model and render one game as SVG
-    model_0, opt_state_0 = jax.tree_util.tree_map(lambda x: x[0], (model, opt_state))
-    svg_path = os.path.join(ckpt_dir, f"{config.env_id}_final.svg")
-    render_one_game_svg(model_0, svg_path)
+if __name__ == "__main__":
+    main()

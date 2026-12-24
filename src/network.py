@@ -1,5 +1,9 @@
-# We referred to Haiku's ResNet implementation:
-# https://github.com/deepmind/dm-haiku/blob/main/haiku/_src/nets/resnet.py
+"""The network: a ResNet with two answers, a score for every move and the expected result.
+
+It comes from the AlphaZero example of pgx (examples/alphazero/network.py, Apache License 2.0),
+which follows Haiku's ResNet:
+https://github.com/deepmind/dm-haiku/blob/main/haiku/_src/nets/resnet.py
+"""
 
 import haiku as hk
 import jax
@@ -38,8 +42,6 @@ class BlockV2(hk.Module):
 
 
 class AZNet(hk.Module):
-    """AlphaZero NN architecture."""
-
     def __init__(
         self,
         num_actions,

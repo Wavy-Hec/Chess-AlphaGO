@@ -1,6 +1,6 @@
-"""Saves a training run, and picks a stopped one up again. Both trainers use this.
+"""Saves a training run, and continues a stopped one.
 
-    python train_chess.py resume=checkpoints/<run>/000120.ckpt
+    python train.py resume=checkpoints/<run>/000120.ckpt
 
 A checkpoint holds everything the training loop knows at the start of an iteration: the
 network, the optimizer's memory, the random key and the counters. Put those back, and the
@@ -34,11 +34,13 @@ def load(path):
     """
     with open(path, "rb") as f:
         stopped = pickle.load(f)
+    if "iteration" not in stopped:
+        raise SystemExit(f"{path} is a finished network, not a training run that can go on.")
     names = os.listdir(os.path.dirname(path) or ".")
     last = max((int(name[:-5]) for name in names if re.fullmatch(r"\d+\.ckpt", name)), default=0)
     if last > stopped["iteration"]:
-        raise SystemExit(f"This run got further than that, to {last:06d}.ckpt. Continue from there, "
-                         f"or copy {os.path.basename(path)} to a folder of its own first.")
+        raise SystemExit(f"This run got further than that, to {last:06d}.ckpt. Continue from "
+                         f"there, or copy {os.path.basename(path)} to a folder of its own first.")
     return stopped
 
 
@@ -55,7 +57,7 @@ def settings(stopped, typed):
     return new
 
 
-def open_log(path, header, iteration):
+def open_log(path, columns, iteration):
     """Open timing.csv for writing, with the rows up to `iteration` still in it.
 
     A stopped run may have logged iterations after its last checkpoint. Those are about to be
@@ -64,8 +66,14 @@ def open_log(path, header, iteration):
     rows = []
     if os.path.exists(path):
         with open(path, newline="") as f:
-            rows = [row for row in csv.reader(f) if row and row[0].isdigit() and int(row[0]) <= iteration]
-    log = open(path, "w", newline="")
-    csv.writer(log).writerows([header, *rows])
-    log.flush()
-    return log
+            for row in csv.reader(f):
+                # isdigit leaves out the header, and a line that a power cut has damaged.
+                if row and row[0].isdigit() and int(row[0]) <= iteration:
+                    rows.append(row)
+    with open(path + ".part", "w", newline="") as f:
+        csv.writer(f).writerows([columns, *rows])
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".part", path)
+    # buffering=1 writes every row as soon as it is complete, so a run cut short keeps its log.
+    return csv.DictWriter(open(path, "a", newline="", buffering=1), columns)
