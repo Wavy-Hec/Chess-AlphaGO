@@ -63,6 +63,20 @@ WANDB_MODE=disabled python train.py selfplay_batch_size=8 num_simulations=2 \
 Full chess is extremely expensive to learn. Expect legal but weak play from a single GPU, and let it
 look ahead more often per move when you play it.
 
+### Continue a stopped run
+
+```bash
+python train_chess.py resume=checkpoints/<run>/000120.ckpt
+```
+
+Use the trainer that started the run, and the last checkpoint in its folder. The run goes on in that
+folder with the settings it was started with, and ends the same way as if it had never stopped, apart
+from rounding on a graphics card. Settings you type now replace the old ones: `max_num_iters=4000`
+trains a finished run further. Only the game, the seed and the size of the network cannot change.
+
+A crash costs you the iterations since the last checkpoint, at most ten for 8×8 and five for 5×5.
+Lower `eval_interval` to save more often. On Weights & Biases, the continued part is a run of its own.
+
 ### Train on an NVIDIA card
 
 On Ubuntu, install NVIDIA's driver, version 580 or later. A 50-series card needs a package whose name
@@ -73,17 +87,18 @@ pip install "jax[cuda13]==0.12.2"
 python -c "import jax; print(jax.devices())"    # should say CudaDevice, not CpuDevice
 ```
 
-Next, run the three test files listed further down. They use the card now, so they check the chess
-rules, the network and the random numbers on it before you spend hours on a run.
+Next, run the tests listed further down. The first three use the card now, so they check the chess
+rules, the network and the random numbers on it before you spend hours on a run. The last one trains
+on the processor.
 
 | Default settings | Memory on the card | Ordinary memory | Hours for the whole run |
 |---|---|---|---|
 | `train.py`, 5×5 | 10 GB | 13 GB | 29,127 / `frames_per_sec` |
 | `train_chess.py`, 8×8 | 8 GB | 10 GB | 36,409 / `frames_per_sec` |
 
-`frames_per_sec` is a column in `timing.csv`. Let a run finish a few iterations, and skip the first
-row, because it includes compiling. The memory figures were calculated by JAX's compiler, not measured
-on a real card.
+`frames_per_sec` is a column in `timing.csv`. Let a run finish five iterations, and skip the first two
+rows, because they include compiling. The memory figures were calculated by JAX's compiler, not
+measured on a real card.
 
 ## How it fits together
 
@@ -92,6 +107,7 @@ src/
   train.py               5x5 trainer: self-play, search, learn, repeat
   train_chess.py         the same for full chess
   network.py             the network both of them use
+  checkpoint.py          saves a run, and picks a stopped one up again
   alpha_zero_gardner.py  an earlier 5x5 trainer without search, which also needs flax and tqdm.
                          It wrote the .msgpack checkpoints
   baselines/             the trained 5x5 network published with pgx
@@ -123,6 +139,7 @@ cd src
 python tests/test_board.py
 python tests/test_agent.py
 python tests/test_game.py
+python tests/test_checkpoint.py    # trains a little, so it takes a minute or two
 ```
 
 ## The chess set
