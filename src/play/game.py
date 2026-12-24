@@ -5,13 +5,11 @@ after it and what the network was thinking, so the page can go back to any decis
 network made.
 """
 
-from __future__ import annotations
-
 from play.agent import Agent
 
 
 class Game:
-    def __init__(self, agent: Agent, you: str = "white", simulations: int = 128):
+    def __init__(self, agent: Agent, you: str, simulations: int):
         self.agent = agent
         self.board = agent.board
         self.you = you
@@ -42,7 +40,8 @@ class Game:
 
     def resign(self) -> None:
         if self.result is None:
-            self.result = {"winner": "black" if self.you == "white" else "white", "how": "resignation"}
+            winner = "black" if self.you == "white" else "white"
+            self.result = {"winner": winner, "how": "resignation"}
 
     def _make(self, move: str, thinking: dict | None) -> None:
         before = self.state

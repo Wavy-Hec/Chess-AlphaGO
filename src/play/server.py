@@ -1,4 +1,4 @@
-"""The web server: a thin layer that lets the page talk to a Game.
+"""The web server. It lets the page talk to a Game.
 
 Run it from src/, then open http://127.0.0.1:8000
 
@@ -10,10 +10,7 @@ That is 5x5 chess against the trained network in baselines/. For another opponen
     CHESS_BOARD=8 uvicorn play.server:app                               # full chess, untrained
 """
 
-from __future__ import annotations
-
 import os
-import sys
 import threading
 import uuid
 from typing import Callable, Literal
@@ -22,24 +19,21 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))  # so this file can also be run directly
+from play.agent import Agent
+from play.game import Game
 
-from play.agent import Agent  # noqa: E402
-from play.game import Game  # noqa: E402
+FRONTEND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend")
 
+if os.environ.get("CHESS_CKPT"):
+    agent = Agent.load(os.environ["CHESS_CKPT"])
+elif os.environ.get("CHESS_BOARD") == "8":
+    agent = Agent.untrained("chess")
+else:
+    agent = Agent.load()
 
-def _choose_opponent() -> Agent:
-    if os.environ.get("CHESS_CKPT"):
-        return Agent.load(os.environ["CHESS_CKPT"])
-    if os.environ.get("CHESS_BOARD") == "8":
-        return Agent.untrained("chess")
-    return Agent.load()
-
-
-agent = _choose_opponent()
 print(f"Getting {agent.name} ready. This takes a few seconds.")
-agent.think(agent.board.start())  # compiles the search now, so the first reply is not slow
+# Compiles the search for the usual setting now, so the first reply is not slow.
+agent.think(agent.board.start(), simulations=128)
 
 games: dict[str, Game] = {}
 lock = threading.Lock()  # one request at a time, so two quick clicks cannot trip each other up
@@ -57,8 +51,8 @@ class Move(BaseModel):
     move: str
 
 
-def _update(game_id: str, action: Callable[[Game], None] | None = None) -> dict:
-    """Find a game, do something to it, and describe the whole game afterwards."""
+def _answer(game_id: str, action: Callable[[Game], None] | None = None) -> dict:
+    """Find a game, do something to it, and describe the whole game afterward."""
     with lock:
         if game_id not in games:
             raise HTTPException(404, "That game is no longer on the server.")
@@ -75,27 +69,27 @@ def _update(game_id: str, action: Callable[[Game], None] | None = None) -> dict:
 def new_game(request: NewGame) -> dict:
     game_id = uuid.uuid4().hex[:8]
     games[game_id] = Game(agent, request.you, request.simulations)
-    return _update(game_id)
+    return _answer(game_id)
 
 
 @app.get("/api/games/{game_id}")
 def look(game_id: str) -> dict:
-    return _update(game_id)
+    return _answer(game_id)
 
 
 @app.post("/api/games/{game_id}/move")
 def move(game_id: str, request: Move) -> dict:
-    return _update(game_id, lambda game: game.play(request.move))
+    return _answer(game_id, lambda game: game.play(request.move))
 
 
 @app.post("/api/games/{game_id}/reply")
 def reply(game_id: str) -> dict:
-    return _update(game_id, Game.reply)
+    return _answer(game_id, Game.reply)
 
 
 @app.post("/api/games/{game_id}/resign")
 def resign(game_id: str) -> dict:
-    return _update(game_id, Game.resign)
+    return _answer(game_id, Game.resign)
 
 
 class Page(StaticFiles):
@@ -108,10 +102,4 @@ class Page(StaticFiles):
 
 
 # Last, so that /api addresses are matched first.
-app.mount("/", Page(directory=os.path.join(HERE, "frontend"), html=True))
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))
+app.mount("/", Page(directory=FRONTEND, html=True))

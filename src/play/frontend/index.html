@@ -10,42 +10,13 @@
 </head>
 <body>
   <div class="playing-area">
-    <div id="board" class="board" role="group" aria-label="Chess board"></div>
+    <div id="board" role="group" aria-label="Chess board"></div>
   </div>
 
   <main class="papers">
-    <p id="status" class="status" role="status">Setting up the board.</p>
+    <p id="status" role="status">Setting up the board.</p>
 
-    <section id="thinking" class="printout empty" aria-label="What the network was thinking">
-      <h2 id="verdict"></h2>
-      <p id="reason"></p>
-      <table>
-        <thead>
-          <tr><th scope="col">Move</th><th scope="col">How keen it was</th><th scope="col">Expects</th></tr>
-        </thead>
-        <tbody id="options"></tbody>
-      </table>
-      <p class="scale">100% is a win, 50% a draw.</p>
-      <button type="button" id="look"></button>
-    </section>
-
-    <section class="score-sheet" aria-label="Score sheet">
-      <header>
-        <h1>Chess-AlphaGO</h1>
-        <p id="game"></p>
-        <dl>
-          <div><dt>White</dt><dd id="white"></dd></div>
-          <div><dt>Black</dt><dd id="black"></dd></div>
-          <div><dt>Result</dt><dd id="result"></dd></div>
-        </dl>
-      </header>
-      <div class="columns" aria-hidden="true">
-        <span></span><span>White</span><span>Black</span><span>Who it thinks is ahead</span>
-      </div>
-      <ol id="moves"></ol>
-    </section>
-
-    <footer>
+    <div class="choices">
       <details id="new-game">
         <summary>New game</summary>
         <form id="setup">
@@ -65,7 +36,40 @@
         </form>
       </details>
       <button type="button" id="resign" hidden>Resign</button>
-    </footer>
+    </div>
+
+    <section id="printout" class="empty" aria-label="What the network was thinking">
+      <h2 id="verdict"></h2>
+      <p id="reason"></p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Move</th>
+            <th scope="col">Preference</th>
+            <th scope="col">Expects</th>
+          </tr>
+        </thead>
+        <tbody id="options"></tbody>
+      </table>
+      <p class="scale">100% is a win, 50% a draw.</p>
+      <button type="button" id="look"></button>
+    </section>
+
+    <section class="score-sheet" aria-label="Score sheet">
+      <header>
+        <h1>Chess-AlphaGO</h1>
+        <p id="game"></p>
+        <dl>
+          <div><dt>White</dt><dd id="white"></dd></div>
+          <div><dt>Black</dt><dd id="black"></dd></div>
+          <div><dt>Result</dt><dd id="result"></dd></div>
+        </dl>
+      </header>
+      <div class="columns" aria-hidden="true">
+        <span></span><span>White</span><span>Black</span><span>Who it thinks leads</span>
+      </div>
+      <ol id="moves"></ol>
+    </section>
   </main>
 
   <dialog id="promote" aria-label="Promote your pawn">
