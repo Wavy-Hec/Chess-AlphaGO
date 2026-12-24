@@ -12,6 +12,7 @@ wandb/
 
 # A full training run writes gigabytes of these. To share one: git add -f <file>
 src/checkpoints/**/*.ckpt
+src/checkpoints/**/*.ckpt.part
 
 # Editor / OS
 .DS_Store

@@ -14,7 +14,6 @@
 
 import datetime
 import os
-import pickle
 import time
 from functools import partial
 from typing import NamedTuple
@@ -32,6 +31,7 @@ from omegaconf import OmegaConf
 from pgx.experimental import auto_reset
 from pydantic import BaseModel
 
+import checkpoint
 from network import AZNet
 
 devices = jax.local_devices()
@@ -55,12 +55,18 @@ class Config(BaseModel):
     learning_rate: float = 0.001
     # eval params
     eval_interval: int = 5
+    # continue a stopped run from this checkpoint
+    resume: str = ""
 
     class Config:
         extra = "forbid"
 
 
 conf_dict = OmegaConf.from_cli()
+stopped = None  # the run to continue, if there is one
+if "resume" in conf_dict:
+    stopped = checkpoint.load(conf_dict.resume)
+    conf_dict = checkpoint.settings(stopped, conf_dict)
 config: Config = Config(**conf_dict)
 print(config)
 
@@ -297,23 +303,25 @@ if __name__ == "__main__":
     # Initialize model and opt_state
     dummy_state = jax.vmap(env.init)(jax.random.split(jax.random.PRNGKey(0), 2))
     dummy_input = dummy_state.observation
-    model = forward.init(jax.random.PRNGKey(0), dummy_input)  # (params, state)
-    opt_state = optimizer.init(params=model[0])
-    # replicates to all devices
+    if stopped:  # carry on where that run was, in the same folder
+        ckpt_dir = os.path.dirname(config.resume)
+        model, opt_state, rng_key = stopped["model"], stopped["opt_state"], stopped["rng_key"]
+        iteration, frames, hours = stopped["iteration"], stopped["frames"], stopped["hours"]
+    else:
+        now = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+        ckpt_dir = os.path.join("checkpoints", f"{config.env_id}_{now}")
+        os.makedirs(ckpt_dir, exist_ok=True)
+        model = forward.init(jax.random.PRNGKey(0), dummy_input)  # (params, state)
+        opt_state = optimizer.init(params=model[0])
+        rng_key = jax.random.PRNGKey(config.seed)
+        iteration, frames, hours = 0, 0, 0.0
+
     # pmap wants one copy per device, stacked along a new first axis.
     model, opt_state = jax.tree_util.tree_map(lambda x: jnp.stack([x] * num_devices), (model, opt_state))
 
-    # Prepare checkpoint dir
-    now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
-    now = now.strftime("%Y%m%d%H%M%S")
-    ckpt_dir = os.path.join("checkpoints", f"{config.env_id}_{now}")
-    os.makedirs(ckpt_dir, exist_ok=True)
-
     # NEW: timing CSV for plotting throughput / losses
-    timing_path = os.path.join(ckpt_dir, "timing.csv")
-    timing_file = open(timing_path, "w", newline="")
-    timing_writer = csv.writer(timing_file)
-    timing_writer.writerow(
+    timing_file = checkpoint.open_log(
+        os.path.join(ckpt_dir, "timing.csv"),
         [
             "iteration",
             "hours",
@@ -323,18 +331,36 @@ if __name__ == "__main__":
             "frames_per_sec",
             "policy_loss",
             "value_loss",
-        ]
+        ],
+        iteration,
     )
+    timing_writer = csv.writer(timing_file)
 
     # Initialize logging dict
-    iteration: int = 0
-    hours: float = 0.0
-    frames: int = 0
     log = {"iteration": iteration, "hours": hours, "frames": frames}
 
-    rng_key = jax.random.PRNGKey(config.seed)
     while True:
         if iteration % config.eval_interval == 0:
+            # Store checkpoints, before anything else happens in this iteration. The one this run
+            # continues from stays as it is, in case a setting typed now turns out not to work.
+            if not stopped or iteration > stopped["iteration"]:
+                model_0, opt_state_0 = jax.tree_util.tree_map(lambda x: x[0], (model, opt_state))
+                checkpoint.save(
+                    os.path.join(ckpt_dir, f"{iteration:06d}.ckpt"),
+                    {
+                        "config": config,
+                        "rng_key": rng_key,
+                        "model": jax.device_get(model_0),
+                        "opt_state": jax.device_get(opt_state_0),
+                        "iteration": iteration,
+                        "frames": frames,
+                        "hours": hours,
+                        "pgx.__version__": pgx.__version__,
+                        "env_id": env.id,
+                        "env_version": env.version,
+                    },
+                )
+
             # Evaluation
             rng_key, subkey = jax.random.split(rng_key)
             keys = jax.random.split(subkey, num_devices)
@@ -347,23 +373,6 @@ if __name__ == "__main__":
                     f"eval/vs_baseline/lose_rate": ((R == -1).sum() / R.size).item(),
                 }
             )
-
-            # Store checkpoints
-            model_0, opt_state_0 = jax.tree_util.tree_map(lambda x: x[0], (model, opt_state))
-            with open(os.path.join(ckpt_dir, f"{iteration:06d}.ckpt"), "wb") as f:
-                dic = {
-                    "config": config,
-                    "rng_key": rng_key,
-                    "model": jax.device_get(model_0),
-                    "opt_state": jax.device_get(opt_state_0),
-                    "iteration": iteration,
-                    "frames": frames,
-                    "hours": hours,
-                    "pgx.__version__": pgx.__version__,
-                    "env_id": env.id,
-                    "env_version": env.version,
-                }
-                pickle.dump(dic, f)
 
         print(log)
         wandb.log(log)
