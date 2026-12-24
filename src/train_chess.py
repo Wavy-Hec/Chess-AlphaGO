@@ -15,7 +15,7 @@
 #
 # Usage (inside the pgx conda env, from src/):
 #   python train_chess.py                       # defaults
-#   python train_chess.py max_num_iters=2000 selfplay_batch_size=512
+#   python train_chess.py max_num_iters=500     # shorter. The default is 2000
 #   # tiny smoke run (CPU):
 #   python train_chess.py selfplay_batch_size=8 num_simulations=2 \
 #       max_num_steps=8 training_batch_size=8 max_num_iters=1 eval_interval=1
@@ -338,7 +338,8 @@ if __name__ == "__main__":
     dummy_input = dummy_state.observation
     model = forward.init(jax.random.PRNGKey(0), dummy_input)  # (params, state)
     opt_state = optimizer.init(params=model[0])
-    model, opt_state = jax.device_put_replicated((model, opt_state), devices)
+    # pmap wants one copy per device, stacked along a new first axis.
+    model, opt_state = jax.tree_util.tree_map(lambda x: jnp.stack([x] * num_devices), (model, opt_state))
 
     now = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     ckpt_dir = os.path.join("checkpoints", f"{config.env_id}_{now}")

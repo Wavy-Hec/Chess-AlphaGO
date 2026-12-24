@@ -50,8 +50,6 @@ python train_chess.py        # full 8x8, evaluated against random moves
 ```
 
 `train.py` logs to Weights & Biases. Put `WANDB_MODE=disabled` in front to run it without an account.
-On a GPU machine, replace `jax` in `environment-pgx.yml` with the matching build, such as
-`jax[cuda12]`, before you create the environment.
 
 Each run writes a folder in `src/checkpoints/` with a checkpoint every few iterations, a `timing.csv`
 with speed and losses, and a picture of one final position. Settings go on the command line. This
@@ -64,6 +62,28 @@ WANDB_MODE=disabled python train.py selfplay_batch_size=8 num_simulations=2 \
 
 Full chess is extremely expensive to learn. Expect legal but weak play from a single GPU, and let it
 look ahead more often per move when you play it.
+
+### Train on an NVIDIA card
+
+On Ubuntu, install NVIDIA's driver, version 580 or later. A 50-series card needs a package whose name
+ends in `-open`, such as `nvidia-driver-620-open`. Then add this to the environment once:
+
+```bash
+pip install "jax[cuda13]==0.12.2"
+python -c "import jax; print(jax.devices())"    # should say CudaDevice, not CpuDevice
+```
+
+Next, run the three test files listed further down. They use the card now, so they check the chess
+rules, the network and the random numbers on it before you spend hours on a run.
+
+| Default settings | Memory on the card | Ordinary memory | Hours for the whole run |
+|---|---|---|---|
+| `train.py`, 5×5 | 10 GB | 13 GB | 29,127 / `frames_per_sec` |
+| `train_chess.py`, 8×8 | 8 GB | 10 GB | 36,409 / `frames_per_sec` |
+
+`frames_per_sec` is a column in `timing.csv`. Let a run finish a few iterations, and skip the first
+row, because it includes compiling. The memory figures were calculated by JAX's compiler, not measured
+on a real card.
 
 ## How it fits together
 
