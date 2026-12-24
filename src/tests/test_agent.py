@@ -36,8 +36,9 @@ def test_without_looking_ahead_it_plays_its_first_instinct():
     assert all(option["expects"] is None for option in thinking["options"])
 
 
-def test_it_finds_mate_in_one_for_either_side():
-    for fen in ("k4/4Q/1K3/5/5 w - - 0 1", "5/5/1k3/4q/K4 b - - 0 1"):
+def test_it_plays_a_checkmate_that_it_finds():
+    # In the last one its instinct prefers to make a queen, and the search alone would do that.
+    for fen in ("k4/4Q/1K3/5/5 w - - 0 1", "5/5/1k3/4q/K4 b - - 0 1", "rnb1k/pP1qp/3p1/pB1PP/RN1QK w - - 1 5"):
         state = small_position(fen)
         thinking = AGENT.think(state, simulations=128)
         after = AGENT.board.step(state, AGENT.board.moves(state)[thinking["move"]])
@@ -50,7 +51,7 @@ def test_it_reads_the_settings_saved_by_train_py():
     settings = _read_checkpoint(path)["settings"]
     assert settings["num_channels"] == 128 and settings["selfplay_batch_size"] == 1024
     agent = Agent.load(path)
-    assert agent.name == "your network at iteration 0"
+    assert agent.name == "your network, iteration 0"
     assert agent.think(agent.board.start(), simulations=0)["move"] in agent.board.moves(agent.board.start())
 
 

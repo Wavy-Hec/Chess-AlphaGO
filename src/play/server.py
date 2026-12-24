@@ -38,6 +38,7 @@ def _choose_opponent() -> Agent:
 
 
 agent = _choose_opponent()
+print(f"Getting {agent.name} ready. This takes a few seconds.")
 agent.think(agent.board.start())  # compiles the search now, so the first reply is not slow
 
 games: dict[str, Game] = {}
@@ -48,6 +49,7 @@ app = FastAPI(title="Chess-AlphaGO")
 class NewGame(BaseModel):
     you: Literal["white", "black"] = "white"
     # Every value here gets its own compiled search, so the list is short on purpose.
+    # The page offers the same four, in frontend/index.html.
     simulations: Literal[0, 32, 128, 400] = 128
 
 
@@ -96,8 +98,17 @@ def resign(game_id: str) -> dict:
     return _update(game_id, Game.resign)
 
 
+class Page(StaticFiles):
+    """The files in frontend/. Browsers like to hold on to old copies, so tell them to check."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # Last, so that /api addresses are matched first.
-app.mount("/", StaticFiles(directory=os.path.join(HERE, "frontend"), html=True))
+app.mount("/", Page(directory=os.path.join(HERE, "frontend"), html=True))
 
 
 if __name__ == "__main__":

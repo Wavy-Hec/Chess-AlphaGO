@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg">
-  <symbol id="pawn" viewBox="0 0 100 100"><path d="M50 40 66 56V72H34V56ZM28 76H72V90H28Z"/></symbol>
-  <symbol id="rook" viewBox="0 0 100 100"><path d="M22 14H36V24H43V14H57V24H64V14H78V38H66V72H34V38H22ZM20 76H80V90H20Z"/></symbol>
-  <symbol id="bishop" viewBox="0 0 100 100"><path d="M50 8 60 18 46 32 50.5 36.500 64.500 22.500 75 33 59 49 80 70V72H20V70L41 49 25 33ZM20 76H80V90H20Z"/></symbol>
-  <symbol id="knight" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M62 8 74 20V72H42V54H26L16 44V34L42 20H50ZM46 30H54V38H46ZM20 76H80V90H20Z"/></symbol>
-  <symbol id="queen" viewBox="0 0 100 100"><path d="M50 8 58.500 29.500 79 21 70.500 41.500 90 50 68 72H32L10 50 29.500 41.500 21 21 41.500 29.500ZM20 76H80V90H20Z"/></symbol>
-  <symbol id="king" viewBox="0 0 100 100"><path d="M44 4H56V13H65V25H56V34H66L78 46V60L66 72H34L22 60V46L34 34H44V25H35V13H44ZM20 76H80V90H20Z"/></symbol>
-</svg>

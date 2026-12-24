@@ -1,7 +1,7 @@
 """The board: pgx's rules, translated into normal chess notation.
 
-pgx always shows a position from the side to move, so on Black's turn the whole board
-arrives upside down with the colours swapped. This file is the only place that deals
+pgx always shows a position from the side to move, so on Black's turn the board arrives
+mirrored top to bottom, with the colours swapped. This file is the only place that deals
 with that. Everything it hands out is the right way up: squares run from "a1", White's
 pieces are upper case, and a move is "b1c3", or "a4a5q" when a pawn promotes.
 """
@@ -26,7 +26,7 @@ class Rules(NamedTuple):
 
     size: int
     landing: np.ndarray  # landing[from_square, plane] is the square a move ends on
-    move_limit: int  # pgx calls the game a draw after this many moves
+    move_limit: int  # pgx calls the game a draw after this many moves, counting both sides
     pieces: Callable  # the position as one flat array, column by column
     black_to_move: Callable
     quiet_moves: Callable  # moves in a row without a capture or a pawn move
@@ -44,7 +44,9 @@ RULES = {
         pieces=lambda s: s._board,
         black_to_move=lambda s: s._turn,
         quiet_moves=lambda s: s._halfmove_count,
+        # Not s.legal_action_mask: once a game is over, pgx marks every move as legal.
         can_move=jax.jit(lambda s: five._legal_action_mask(s).any()),
+        # pgx can only say "I could take the enemy king", so ask it from the other side.
         in_check=jax.jit(lambda s: five._is_checking(five._flip(s))),
         too_few_pieces=jax.jit(five.has_insufficient_pieces),
         fen=lambda s: s._to_fen(),
@@ -71,14 +73,16 @@ class Board:
         self.rules = RULES[env_id]
         self.size = self.rules.size
         self.env = pgx.make(env_id)
-        # Compile once and reuse. Stepping uncompiled repeats that work on every move
-        # and can run the CPU compiler out of memory.
+        # Compile once and reuse. Uncompiled, every call redoes that work and keeps a little
+        # memory, until the program crashes.
         self.step = jax.jit(self.env.step)
+        self._init = jax.jit(self.env.init)
 
     def start(self):
-        # pgx also numbers the players and hands out White at random. We ignore the
-        # numbers and only ever ask whose turn it is.
-        return self.env.init(jax.random.PRNGKey(0))
+        # pgx also numbers the players and hands out White at random. This file ignores the
+        # numbers and asks whose turn it is. Only the search in agent.py needs them, to look
+        # up who a reward belongs to.
+        return self._init(jax.random.PRNGKey(0))
 
     def turn(self, state) -> str:
         return "black" if self.rules.black_to_move(state) else "white"
@@ -86,7 +90,7 @@ class Board:
     def _square(self, index: int, black: bool) -> str:
         file, rank = divmod(int(index), self.size)
         if black:
-            rank = self.size - 1 - rank  # turn pgx's view the right way up
+            rank = self.size - 1 - rank  # undo pgx's mirror
         return "abcdefgh"[file] + str(rank + 1)
 
     def squares(self, state) -> dict[str, str]:
@@ -101,7 +105,7 @@ class Board:
         return found
 
     def moves(self, state) -> dict[str, int]:
-        """Every legal move, as {"b1c3": the number pgx knows it by}."""
+        """Every legal move while the game is on, as {"b1c3": the number pgx knows it by}."""
         black = self.turn(state) == "black"
         pieces = np.asarray(self.rules.pieces(state))
         planes = self.rules.landing.shape[1]
@@ -165,7 +169,7 @@ class Board:
             how = "stalemate"
         elif self.rules.too_few_pieces(state):
             how = "too few pieces"
-        elif self.rules.quiet_moves(state) >= 100:
+        elif self.rules.quiet_moves(state) >= 100:  # fifty by each side
             how = "fifty moves"
         elif state._step_count >= self.rules.move_limit:
             how = "move limit"

@@ -4,40 +4,42 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chess-AlphaGO</title>
-  <link rel="icon" href="icon.svg">
-  <link rel="stylesheet" href="style.css">
-  <script type="module" src="app.js"></script>
+  <link rel="icon" href="pictures/icon.webp">
+  <link rel="stylesheet" href="page.css">
+  <script type="module" src="page.js"></script>
 </head>
 <body>
-  <div id="board" class="board" role="group" aria-label="Chess board"></div>
+  <div class="playing-area">
+    <div id="board" class="board" role="group" aria-label="Chess board"></div>
+  </div>
 
-  <main class="panel">
-    <header>
-      <h1>Chess-AlphaGO</h1>
-      <p id="opponent"></p>
-    </header>
-
+  <main class="papers">
     <p id="status" class="status" role="status">Setting up the board.</p>
 
-    <section id="thinking" class="thinking empty">
+    <section id="thinking" class="printout empty" aria-label="What the network was thinking">
       <h2 id="verdict"></h2>
       <p id="reason"></p>
       <table>
         <thead>
-          <tr>
-            <th scope="col">Move</th>
-            <th scope="col">How much it wanted to play it</th>
-            <th scope="col">Expects</th>
-          </tr>
+          <tr><th scope="col">Move</th><th scope="col">How keen it was</th><th scope="col">Expects</th></tr>
         </thead>
         <tbody id="options"></tbody>
       </table>
-      <p class="scale">It expects a result between −1, where it loses, and +1, where it wins.</p>
-      <button type="button" id="look" class="look"></button>
+      <p class="scale">100% is a win, 50% a draw.</p>
+      <button type="button" id="look"></button>
     </section>
 
-    <section id="sheet" class="sheet" hidden>
-      <div class="sheet-head" aria-hidden="true">
+    <section class="score-sheet" aria-label="Score sheet">
+      <header>
+        <h1>Chess-AlphaGO</h1>
+        <p id="game"></p>
+        <dl>
+          <div><dt>White</dt><dd id="white"></dd></div>
+          <div><dt>Black</dt><dd id="black"></dd></div>
+          <div><dt>Result</dt><dd id="result"></dd></div>
+        </dl>
+      </header>
+      <div class="columns" aria-hidden="true">
         <span></span><span>White</span><span>Black</span><span>Who it thinks is ahead</span>
       </div>
       <ol id="moves"></ol>
@@ -49,30 +51,25 @@
         <form id="setup">
           <fieldset>
             <legend>You play</legend>
-            <label><input type="radio" name="you" value="white" checked> White</label>
-            <label><input type="radio" name="you" value="black"> Black</label>
+            <label><input type="radio" name="you" value="white" checked>White</label>
+            <label><input type="radio" name="you" value="black">Black</label>
           </fieldset>
           <fieldset>
-            <legend>Positions it looks at before each move</legend>
-            <label><input type="radio" name="simulations" value="0"> None</label>
-            <label><input type="radio" name="simulations" value="32"> 32</label>
-            <label><input type="radio" name="simulations" value="128" checked> 128</label>
-            <label><input type="radio" name="simulations" value="400"> 400</label>
+            <legend>How many times it looks ahead before each move</legend>
+            <label><input type="radio" name="simulations" value="0">None</label>
+            <label><input type="radio" name="simulations" value="32">32</label>
+            <label><input type="radio" name="simulations" value="128" checked>128</label>
+            <label><input type="radio" name="simulations" value="400">400</label>
           </fieldset>
           <button class="start">Start</button>
         </form>
       </details>
-      <button type="button" id="resign">Resign</button>
+      <button type="button" id="resign" hidden>Resign</button>
     </footer>
   </main>
 
   <dialog id="promote" aria-label="Promote your pawn">
-    <form method="dialog">
-      <button value="q">Queen</button>
-      <button value="r">Rook</button>
-      <button value="b">Bishop</button>
-      <button value="n">Knight</button>
-    </form>
+    <form method="dialog"></form>
   </dialog>
 </body>
 </html>

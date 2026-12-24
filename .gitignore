@@ -7,5 +7,8 @@ __pycache__/
 # JAX / XLA compilation cache
 jax_cache/
 
+# Run logs that train.py leaves behind
+wandb/
+
 # Editor / OS
 .DS_Store

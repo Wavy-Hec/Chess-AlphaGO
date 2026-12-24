@@ -1,7 +1,8 @@
 """One game between you and the network.
 
 The server and the terminal version both use this. It keeps every move, the position
-after it and what the network was thinking, so the page can go back to any of them.
+after it and what the network was thinking, so the page can go back to any decision the
+network made.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ class Game:
         self.you = you
         self.simulations = simulations
         self.state = self.board.start()
+        self.start = self.board.squares(self.state)
         self.moves = []
         self.result = None  # or {"winner": "white", "black" or None, "how": "checkmate", ...}
 
@@ -48,7 +50,6 @@ class Game:
         self.moves.append({
             "move": move,
             "notation": self.board.notation(before, move, self.state),
-            "by": self.board.turn(before),
             "squares": self.board.squares(self.state),
             "check": self.board.king_in_check(self.state),
             "thinking": thinking,
@@ -62,7 +63,7 @@ class Game:
             "opponent": self.agent.name,
             "you": self.you,
             "simulations": self.simulations,
-            "start": self.board.squares(self.board.start()),
+            "start": self.start,
             "moves": self.moves,
             "legal": sorted(self.board.moves(self.state)) if self.your_turn else [],
             "result": self.result,
