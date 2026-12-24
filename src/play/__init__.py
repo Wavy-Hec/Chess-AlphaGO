@@ -1,4 +1,4 @@
-"""Play chess against a network trained in this repo.
+"""Play chess against a network: the 5x5 one published with pgx, or one trained here.
 
     board.py     pgx's rules, translated into normal chess notation
     agent.py     loads a network, picks its move, and reports what it considered

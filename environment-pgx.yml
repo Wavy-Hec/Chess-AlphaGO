@@ -22,5 +22,5 @@ dependencies:
       # --- serving / play layer (src/play) ---
       - fastapi
       - "uvicorn[standard]"
-      # --- evaluation + encoding cross-check (python-chess); Stockfish binary is separate ---
+      # --- tests: full chess is checked against python-chess ---
       - chess

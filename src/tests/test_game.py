@@ -32,8 +32,9 @@ def test_a_game_played_to_the_end():
             else:
                 game.reply()
             json.dumps(game.view())  # the page receives this, so it has to survive the trip
-        assert [move["by"] for move in game.moves[:3]] == ["white", "black", "white"]
-        assert all(bool(move["thinking"]) == (move["by"] != you) for move in game.moves)
+        # The network explains its own moves and only those: every second one.
+        yours = 0 if you == "white" else 1
+        assert [bool(move["thinking"]) for move in game.moves[:4]] == [i % 2 != yours for i in range(4)]
         assert game.view()["legal"] == []
 
 

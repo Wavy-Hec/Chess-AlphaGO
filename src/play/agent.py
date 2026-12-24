@@ -4,8 +4,9 @@ Shown a position, the network answers two questions. Which moves look good? That
 first instinct. And how will this end, from -1 (I lose) to +1 (I win)?
 
 The search then plays promising moves in its head, asks the network about each position
-it reaches, and comes back with a better answer. It is the same search train.py uses, and
-that better answer is what train.py trains the network towards.
+it reaches, and comes back with a better answer. It is the same search train.py uses.
+train.py trains the first answer towards the moves the search settled on, and the second
+towards how the game really ended.
 """
 
 from __future__ import annotations
@@ -25,22 +26,26 @@ SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(SRC, "baselines", "gardner_chess_v0.ckpt")
 
 
-class _Unpickler(pickle.Unpickler):
-    """Reads checkpoints whose settings object was a class inside the training script.
+class _Settings:
+    """Stands in for the Config class of the training script, which is not running now."""
 
-    That class only exists while train.py is running, so an empty stand-in takes its
-    place and just holds on to the values.
-    """
+    def __setstate__(self, saved):
+        self.values = saved["__dict__"]  # where pydantic keeps the actual settings
+
+
+class _Unpickler(pickle.Unpickler):
+    """Opens a checkpoint without the training script that wrote it."""
 
     def find_class(self, module, name):
-        try:
-            return super().find_class(module, name)
-        except (AttributeError, ImportError):
-            return type(name, (), {"__setstate__": lambda self, state: self.__dict__.update(state)})
+        return _Settings if name == "Config" else super().find_class(module, name)
 
 
 def _read_checkpoint(path: str) -> dict:
-    """Bring the three kinds of checkpoint in this repo to one shape."""
+    """Bring the three kinds of .ckpt file to one shape.
+
+    The .msgpack files next to them are from alpha_zero_gardner.py, whose network is built
+    differently, so they cannot be played here.
+    """
     with open(path, "rb") as f:
         saved = _Unpickler(f).load()
 
@@ -49,22 +54,23 @@ def _read_checkpoint(path: str) -> dict:
             "env_id": "gardner_chess",
             "weights": (saved["params"], saved["state"]),
             "settings": saved["args"],
-            "name": "the baseline network that comes with pgx",
+            "name": "the pgx baseline",
         }
 
-    if "net_config" in saved:  # train_chess.py
-        settings = saved["net_config"]
-    else:  # train.py pickles a pydantic object, which keeps its values one level down
-        settings = vars(saved["config"])["__dict__"]
-    return {
+    return {  # train.py and train_chess.py
         "env_id": saved["env_id"],
         "weights": saved["model"],
-        "settings": settings,
-        "name": f"your network at iteration {saved['iteration']}",
+        "settings": saved["config"].values,
+        "name": f"your network, iteration {saved['iteration']}",
     }
 
 
 def _build_network(num_actions: int, settings: dict):
+    """The pair of functions Haiku makes of AZNet: init creates weights, apply runs them.
+
+    "weights" is a pair as well: the learned numbers, and batch norm's running averages.
+    """
+
     def forward(observation, is_training=False):
         net = AZNet(
             num_actions=num_actions,
@@ -84,33 +90,37 @@ class Agent:
         self.env = self.board.env
         self.weights = weights
         self.net = _build_network(self.env.num_actions, settings)
-        self._searches = {}  # one compiled search per number of simulations
+        # Compiled once for each number of simulations (its third argument), then reused.
+        self._compiled_search = jax.jit(self._search, static_argnums=2)
 
     @classmethod
     def load(cls, path: str = BASELINE) -> "Agent":
-        """A trained network. Leave out the path for the 5x5 one that ships with pgx."""
+        """A trained network. Leave out the path for the 5x5 one published with pgx."""
         return cls(**_read_checkpoint(path))
 
     @classmethod
     def untrained(cls, env_id: str) -> "Agent":
         """A network with random weights. It knows the rules and nothing else."""
-        board = Board(env_id)
         settings = {"num_channels": 128, "num_layers": 6, "resnet_v2": True}
-        net = _build_network(board.env.num_actions, settings)
+        agent = cls(env_id, None, settings, "an untrained network")
         # Training mode, because that is when batch norm sets up its running averages.
-        weights = net.init(jax.random.PRNGKey(0), board.start().observation[None], is_training=True)
-        return cls(env_id, weights, settings, "an untrained network that only knows the rules")
+        example = agent.board.start().observation[None]
+        agent.weights = agent.net.init(jax.random.PRNGKey(0), example, is_training=True)
+        return agent
 
     def _ask(self, weights, state):
-        """The network's instinct and expected result for a batch of positions."""
+        """A raw score for every move, and the expected result, for a batch of positions."""
         (logits, value), _ = self.net.apply(*weights, state.observation)
-        logits = logits - logits.max(axis=-1, keepdims=True)
         # Illegal moves get the lowest score there is, so they are never picked.
         logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
         return logits, value
 
     def _imagine(self, weights, rng_key, action, state):
-        """One step of the search: play a move in its head and judge what comes of it."""
+        """One step of the search: play a move in its head and judge what comes of it.
+
+        mctx calls this once per look ahead and decides the arguments. rng_key is there for
+        games with dice.
+        """
         mover = state.current_player
         state = jax.vmap(self.env.step)(state, action)
         logits, value = self._ask(weights, state)
@@ -140,6 +150,9 @@ class Agent:
             qtransform=mctx.qtransform_completed_by_mix_value,
             gumbel_scale=0.0,  # training adds noise here to explore. A real game should not.
         )
+        # "settled" is the first instinct corrected by what the search found, not a count of
+        # visits. The move it plays is the best of the moves it tried most often. So now and
+        # then that is not the move with the biggest "settled".
         tree = out.search_tree.summary()
         return {"action": out.action, "instinct": instinct, "settled": out.action_weights,
                 "visits": tree.visit_counts, "expects": tree.qvalues, "value": value}
@@ -147,15 +160,12 @@ class Agent:
     def think(self, state, simulations: int = 128) -> dict:
         """Choose a move, and say what was considered on the way.
 
-        `simulations` is how many positions it may look at first. With 0 it plays on
+        `simulations` is how many times it may look ahead first. With 0 it plays on
         instinct. Every number is from the network's own point of view.
         """
-        if simulations not in self._searches:
-            self._searches[simulations] = jax.jit(lambda w, s: self._search(w, s, simulations))
         batch = jax.tree_util.tree_map(lambda x: x[None], state)  # the network expects a batch
-        out = jax.device_get(self._searches[simulations](self.weights, batch))
+        out = jax.device_get(self._compiled_search(self.weights, batch, simulations))
         out = {key: value[0] for key, value in out.items()}
-        chosen = int(out["action"])
 
         options = [
             {
@@ -165,10 +175,19 @@ class Agent:
                 "settled": float(out["settled"][action]),
                 # Without a visit the search has no opinion on where a move leads.
                 "expects": float(out["expects"][action]) if out["visits"][action] else None,
-                "played": action == chosen,
+                "played": action == int(out["action"]),
             }
             for move, action in self.board.moves(state).items()
         ]
+
+        # The one rule added on top of the search. It weighs results against instinct, so on
+        # its own it may put off a checkmate that it has already tried. Play that instead.
+        mate = next((o for o in options if o["notation"].endswith("#") and o["expects"] is not None), None)
+        if mate:
+            for option in options:
+                option["played"] = option is mate
+                option["settled"] = float(option is mate)
+
         options.sort(key=lambda option: option["settled"], reverse=True)
         played = next(option for option in options if option["played"])
         return {

@@ -267,19 +267,21 @@ def render_one_game_svg(model_0, out_path: str):
     key = jax.random.PRNGKey(config.seed + 123)
     state = env.init(key)
 
+    # Compile both once. Uncompiled, every move keeps some memory, and a long game crashes.
+    judge = jax.jit(partial(forward.apply, is_eval=True))
+    step = jax.jit(env.step)
+
     # Play until termination (single environment, no pmap)
     while not bool(state.terminated):
         # Forward pass with batch dimension 1
-        (logits, value), _ = forward.apply(
-            model_params, model_state, state.observation[None, ...], is_eval=True
-        )
+        (logits, value), _ = judge(model_params, model_state, state.observation[None, ...])
         logits = logits[0]
         # Mask illegal actions
         logits = logits - jnp.max(logits)
         logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
         # Greedy action (could also sample)
         action = int(jnp.argmax(logits))
-        state = env.step(state, action)
+        state = step(state, action)
 
     # Ensure directory exists
     dirpath = os.path.dirname(out_path)

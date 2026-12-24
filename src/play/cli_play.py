@@ -52,15 +52,16 @@ def explain(move: dict) -> str:
     thinking = move["thinking"]
     first = max(thinking["options"], key=lambda option: option["instinct"])
     mind = "its first instinct" if first["played"] else f"first instinct was {first['notation']}"
-    return f"The network plays {move['notation']} ({mind}). It expects {thinking['expects']:+.2f}, where +1 is a win for it."
+    score = (1 + thinking["expects"]) / 2
+    return f"The network plays {move['notation']} ({mind}). It expects to score {score:.0%}, where 50% is a draw."
 
 
 def main():
     parser = argparse.ArgumentParser(description="Play chess against the network.")
-    parser.add_argument("--checkpoint", help="a network you trained")
+    parser.add_argument("--checkpoint", help="a .ckpt file from train.py or train_chess.py")
     parser.add_argument("--board", choices=["5", "8"], default="5", help="8 is full chess, untrained")
     parser.add_argument("--color", choices=["white", "black"], default="white", help="your side")
-    parser.add_argument("--simulations", type=int, default=128, help="positions it may look at per move")
+    parser.add_argument("--simulations", type=int, default=128, help="how many times it looks ahead before each move")
     args = parser.parse_args()
 
     if args.checkpoint:

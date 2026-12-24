@@ -8,13 +8,10 @@
 #     done against a RANDOM-legal-move opponent instead (cheap, always available).
 #   * single-GPU-friendly defaults (smaller batches; full chess is memory heavy)
 #   * wandb is optional (off by default) to avoid a login requirement
-#   * checkpoints additionally store a plain `net_config` dict + `env_id` so the
-#     inference layer (src/play/agent.py) can load them WITHOUT unpickling this
-#     module's pydantic Config class.
 #
 # COMPUTE REALITY: full-chess AlphaZero is extremely expensive. On a single GPU
 # this produces a network that plays legal but weak chess. Lean on inference-time
-# MCTS (src/play/agent.py select_move with many simulations) for playing strength.
+# MCTS (Agent.think in src/play/agent.py, with many simulations) for playing strength.
 #
 # Usage (inside the pgx conda env, from src/):
 #   python train_chess.py                       # defaults
@@ -288,15 +285,17 @@ def render_one_game_svg(model_0, out_path: str):
     key = jax.random.PRNGKey(config.seed + 123)
     state = env.init(key)
 
+    # Compile both once. Uncompiled, every move keeps some memory, and a long game crashes.
+    judge = jax.jit(partial(forward.apply, is_eval=True))
+    step = jax.jit(env.step)
+
     while not bool(state.terminated):
-        (logits, value), _ = forward.apply(
-            model_params, model_state, state.observation[None, ...], is_eval=True
-        )
+        (logits, value), _ = judge(model_params, model_state, state.observation[None, ...])
         logits = logits[0]
         logits = logits - jnp.max(logits)
         logits = jnp.where(state.legal_action_mask, logits, jnp.finfo(logits.dtype).min)
         action = int(jnp.argmax(logits))
-        state = env.step(state, action)
+        state = step(state, action)
 
     dirpath = os.path.dirname(out_path)
     if dirpath:
@@ -306,19 +305,13 @@ def render_one_game_svg(model_0, out_path: str):
 
 
 def save_checkpoint(ckpt_dir, model, opt_state, rng_key, iteration, frames, hours):
-    """Save a checkpoint in the robust format the inference layer expects."""
+    """Save a checkpoint that src/play/agent.py can load."""
     model_0, opt_state_0 = jax.tree_util.tree_map(lambda x: x[0], (model, opt_state))
     path = os.path.join(ckpt_dir, f"{iteration:06d}.ckpt")
     with open(path, "wb") as f:
         pickle.dump(
             {
                 "config": config,
-                # plain values so agent.py never needs this module's Config class:
-                "net_config": {
-                    "num_channels": config.num_channels,
-                    "num_layers": config.num_layers,
-                    "resnet_v2": config.resnet_v2,
-                },
                 "env_id": env.id,
                 "env_version": env.version,
                 "rng_key": rng_key,

@@ -1,0 +1,242 @@
+/* A chess match on a table: the board on the left, two sheets of paper on the right.
+   Your moves are written by hand on a score sheet. The network's thoughts come off a printer. */
+
+:root {
+  --table: #444b4d;
+  --pen: #1f3f94;
+  --form: #7f93a8; /* the lines printed on the score sheet */
+  --print: #1e2b25;
+  --marks: #e9ffe9; /* what the network draws on the board */
+
+  /* The board is seen from 55 degrees above, so a square is only 82% as tall as it is wide. */
+  --size: 5;
+  --tilt: 0.8192;
+  --square: min(100vh / (var(--size) * var(--tilt) + 1.35), (100vw - 30rem) / (var(--size) + 1.4));
+}
+
+@font-face { font-family: Franklin; src: url("fonts/libre-franklin.woff2"); font-weight: 100 900; }
+@font-face { font-family: Pen; src: url("fonts/pen.woff2"); }
+@font-face { font-family: Printer; src: url("fonts/dotgothic16.woff2"); }
+
+* { box-sizing: border-box; margin: 0; }
+
+body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--table) radial-gradient(ellipse at 20% 0, #ffffff26, #0000 55%, #00000038) fixed;
+  color: #fff;
+  font: 1rem/1.5 Franklin, Helvetica, sans-serif;
+}
+
+button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 3px solid #ffd76a; outline-offset: 2px; box-shadow: 0 0 0 2px var(--print); } /* yellow shows on dark, black on light */
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } /* for screen readers */
+
+/* ---- The board ---- */
+
+.playing-area {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: grid;
+  place-items: center;
+  width: calc(var(--square) * (var(--size) + 1.4));
+  height: 100vh;
+  overflow-y: clip; /* the pictures of the front row reach below the window */
+  padding-top: calc(var(--square) * 0.3); /* room for the tall pieces at the back */
+}
+
+.board {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template: repeat(var(--size), 1fr) / repeat(var(--size), 1fr);
+  width: calc(var(--square) * var(--size));
+  height: calc(var(--square) * var(--size) * var(--tilt));
+}
+
+/* The picture of the empty board reaches one square further on every side, for the frame
+   and its shadow. */
+.board::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: calc(-100% / var(--size));
+  background: url("pictures/board5.webp") center / 100% 100%;
+  pointer-events: none; /* its empty edge lies over the papers and must not catch clicks */
+}
+.board[data-size="8"]::before { background-image: url("pictures/board8.webp"); }
+
+.square { position: relative; min-width: 0; cursor: default; }
+.square:focus-visible { outline-offset: -3px; box-shadow: inset 0 0 0 5px var(--print); }
+
+/* Each picture of a piece is three squares wide, with the piece standing in the middle. */
+.piece {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 50%;
+  width: 300%;
+  margin: -150% 0 0 -150%;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* A tall piece covers part of the square behind it. This box, which is part of its own
+   square, makes the whole piece clickable. It steps aside once you have picked a piece.
+   The percentages are HEIGHTS in art/pieces.py times 1.27, so change them together. */
+.square::before { content: ""; position: absolute; z-index: 3; inset: auto 27% 50%; height: var(--reach, 0); }
+[data-piece="K" i] { --reach: 112%; }
+[data-piece="Q" i] { --reach: 98%; }
+[data-piece="B" i] { --reach: 84%; }
+[data-piece="N" i] { --reach: 79%; }
+[data-piece="R" i] { --reach: 61%; }
+[data-piece="P" i] { --reach: 55%; }
+.board:has(.picked) .square::before { display: none; }
+
+.last { background: #ffc83d59; }
+.picked { background: #ffc83d99; }
+.check { background: #c8281ab0; }
+.movable { cursor: grab; touch-action: none; }
+.target { background: #ffffff42; cursor: pointer; }
+.target::after { content: ""; position: absolute; z-index: 3; inset: 38%; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #0008; }
+.target:not([data-piece=""])::after { inset: 4%; border: 4px solid #fff; background: none; box-shadow: 0 0 0 2px #0008, inset 0 0 0 2px #0008; }
+.held { z-index: 5; }
+
+.ranks, .files { position: absolute; display: grid; color: #f6e3c4; font-size: max(0.7rem, calc(var(--square) * 0.13)); font-weight: 600; line-height: 1; }
+.ranks { right: calc(100% + var(--square) * 0.17); height: 100%; align-items: center; }
+.files { top: calc(100% + var(--square) * 0.11); width: 100%; grid-auto-flow: column; grid-auto-columns: 1fr; justify-items: center; }
+
+/* The network's ideas, drawn as lines from one square to another. */
+.ideas { position: absolute; z-index: 4; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000); }
+.idea * { fill: none; stroke: var(--marks); stroke-width: calc(var(--square) * 0.033); vector-effect: non-scaling-stroke; }
+.idea .settled { fill: var(--marks); fill-opacity: 0.5; stroke: none; } /* see-through, so a ring inside it stays visible */
+.idea.played line { stroke-width: calc(var(--square) * 0.067); }
+
+/* ---- Papers ---- */
+
+.papers { display: flex; flex-direction: column; gap: 1.5rem; max-width: 38rem; min-height: 100vh; padding: 2rem 2.5rem 2rem 0.5rem; }
+.status { min-height: 1.1em; font-size: 2.25rem; font-weight: 650; line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance; }
+.printout, summary, #resign, #new-game form { box-shadow: 0 1px 2px #0006, 5px 9px 18px #0005; }
+
+/* Printer paper: green stripes two lines tall, with holes down both sides. */
+.printout {
+  --line: 1.625rem;
+  position: relative;
+  min-height: calc(13 * var(--line)); /* its longest, so the score sheet below stays where it is */
+  padding: 0 3rem;
+  background: repeating-linear-gradient(#fcfefa 0 calc(2 * var(--line)), #d8ecd4 0 calc(4 * var(--line)));
+  color: var(--print);
+  font: 1.0625rem/var(--line) Printer, monospace;
+  -webkit-text-stroke: 0.3px; /* a little more ink */
+}
+.printout::before, .printout::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1.9rem;
+  border-right: 1px dashed #1e2b2555;
+  background: radial-gradient(circle, var(--table) 0.27rem, #0000 0.3rem) center 0 / 100% var(--line), #fcfefa;
+}
+.printout::after { inset: 0 0 0 auto; border-right: 0; border-left: 1px dashed #1e2b2555; }
+.printout h2 { font-size: 1.5rem; font-weight: 400; line-height: calc(2 * var(--line)); }
+#reason { min-height: calc(2 * var(--line)); }
+.printout table { width: 100%; border-collapse: collapse; }
+.printout th, .printout td { height: var(--line); padding: 0; font-weight: 400; text-align: left; }
+.printout thead th { vertical-align: top; }
+.printout th:first-child { width: 4.5rem; }
+.printout th:last-child, .printout td:last-child { width: 5rem; text-align: right; }
+.printout.empty { min-height: 0; }
+.printout.empty :is(table, .scale, #look), .instinct-only :is(.settled, .scale, th:last-child, td:last-child) { display: none; }
+#look { text-decoration: underline; text-underline-offset: 3px; }
+.played { -webkit-text-stroke-width: 0.9px; } /* printed twice, the way old printers made bold */
+
+/* A ring is its first instinct, a disc is where it settled. On each line, left is 0% and right is 100%. */
+.mark { display: inline-block; width: 0.8em; height: 0.8em; border: 2px solid; border-radius: 50%; vertical-align: -0.05em; }
+.mark.settled { background: currentcolor; }
+#reason .mark { margin-left: 0.4em; }
+.shift { position: relative; height: 0.8em; margin-right: 0.5rem; }
+.shift::before { content: ""; position: absolute; inset: calc(50% - 1px) 0.4em; border-top: 2px dotted #1e2b2566; }
+.shift::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 2px);
+  height: 4px;
+  left: calc(0.4em + min(var(--instinct), var(--settled)) * (100% - 0.8em));
+  right: calc(0.4em + (1 - max(var(--instinct), var(--settled))) * (100% - 0.8em));
+  background: currentcolor;
+}
+.shift .mark { position: absolute; z-index: 1; left: calc(var(--at) * (100% - 0.8em)); }
+.shift .settled { --at: var(--settled); }
+.shift .instinct { --at: var(--instinct); z-index: 2; background: #fcfefa; }
+
+/* The score sheet, with its yellow and pink carbon copies showing underneath. */
+.score-sheet {
+  --row: 1.875rem;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin-right: 9px;
+  padding: 1.25rem 1.5rem 1.5rem;
+  background: #fdfdfc;
+  box-shadow: 0 0 1px #0008, 4px 4px 0 #f5df7a, 4px 4px 1px #0008, 8px 8px 0 #efb0bd, 9px 9px 2px #0008, 14px 18px 20px #0006;
+  color: #26313b;
+}
+
+.score-sheet header { display: grid; grid-template-columns: 1fr auto; align-items: baseline; }
+h1 { font-size: 1.25rem; font-weight: 750; letter-spacing: -0.01em; }
+.score-sheet dl { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 1rem; margin: 0.5rem 0 0.75rem; }
+.score-sheet dl div { flex: 1 0 auto; min-width: 4rem; }
+.score-sheet dt, .columns { color: #55677a; font-size: 0.8125rem; }
+dd { height: 1.75rem; border-bottom: 1px solid var(--form); white-space: nowrap; }
+dd, .written { color: var(--pen); font: 1.625rem/1.1 Pen, cursive; }
+
+.columns, .score-sheet li button { display: grid; grid-template-columns: 2rem 4.75rem 4.75rem 1fr; align-items: center; width: 100%; }
+.columns { border-bottom: 2px solid var(--form); }
+.score-sheet ol { flex: 1; min-height: calc(5 * var(--row)); padding: 0; list-style: none; background: repeating-linear-gradient(#0000 0 calc(var(--row) - 1px), var(--form) 0 var(--row)); }
+.score-sheet li button { height: var(--row); padding-bottom: 1px; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.score-sheet li:nth-child(3n) .written { rotate: -1.5deg; }
+.score-sheet li:nth-child(4n + 1) .written + .written { rotate: 1.2deg; translate: 3px 1px; }
+.score-sheet [aria-current] { background: linear-gradient(#ffec3d99 0 0) left / calc(100% - 0.25rem) 72% no-repeat; border-radius: 6px 3px 8px 4px; }
+.ahead { align-self: stretch; border: 1px solid #26313b; border-width: 0 1px; background: linear-gradient(to right, #fdfdfc calc(var(--white) * 100%), #26313b 0); }
+
+/* ---- New game and resign ---- */
+
+footer { display: flex; flex-wrap: wrap; align-items: start; gap: 1rem; }
+summary, #resign { width: fit-content; padding: 0.5rem 1rem; background: #fdfdfc; color: #26313b; font-weight: 650; cursor: pointer; list-style: none; }
+#new-game[open] { flex-basis: 100%; }
+#new-game form { padding: 1rem 1.25rem 1.25rem; background: #fdfdfc; color: #26313b; }
+fieldset, legend { padding: 0; border: 0; }
+fieldset { margin-bottom: 0.75rem; }
+label { display: inline-block; margin: 0.25rem 1.25rem 0 0; cursor: pointer; }
+input { width: 1.1rem; height: 1.1rem; margin-right: 0.4rem; accent-color: var(--pen); vertical-align: -0.2rem; }
+.start { padding: 0.5rem 1.25rem; background: var(--pen); color: #fff; font-weight: 650; }
+
+/* Promotion: the four pieces, each on a light square of its own. */
+dialog { margin: auto; padding: 0.75rem; border: 0; background: #6b4027; box-shadow: 0 10px 40px #000a; }
+dialog::backdrop { background: #0006; }
+dialog form { display: flex; gap: 2px; }
+dialog button { width: 7rem; height: 8.5rem; background: #d8c6a8 50% 30% / 250% no-repeat; }
+dialog button:is(:hover, :focus-visible) { background-color: #f3d27a; }
+
+/* ---- Phones and narrow windows ---- */
+
+@media (max-width: 52rem), (max-aspect-ratio: 1/1) {
+  :root { --square: min(100vw / (var(--size) + 0.55), 100svh / (var(--size) * var(--tilt) + 1.25)); }
+  body { display: block; }
+  .playing-area { position: relative; overflow: clip; width: 100%; height: auto; padding: calc(var(--square) * 0.75) 0 calc(var(--square) * 0.5); }
+  .ranks { right: calc(100% + var(--square) * 0.07); }
+  .papers { max-width: none; min-height: 0; padding: 1rem 1rem 2rem; }
+  .columns, .score-sheet li button { grid-template-columns: 1.5rem 4.6rem 4.6rem 1fr; }
+  .printout { min-height: 0; padding: 0 2.25rem; }
+  .printout::before, .printout::after { width: 1.5rem; }
+  dialog button { width: 20vw; height: 25vw; }
+}
+
+/* Windows contrast themes take away backgrounds, and these marks are made of nothing else. */
+@media (forced-colors: active) {
+  .mark.settled, .shift::after, .ahead { forced-color-adjust: none; border-color: CanvasText; }
+  .mark.settled, .shift::after { background: CanvasText; }
+}
