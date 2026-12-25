@@ -37,7 +37,7 @@ agent.think(agent.board.start(), simulations=128)
 
 games: dict[str, Game] = {}
 lock = threading.Lock()  # one request at a time, so two quick clicks cannot trip each other up
-app = FastAPI(title="Chess-AlphaGO")
+app = FastAPI(title="Zero to Checkmate")
 
 
 class NewGame(BaseModel):

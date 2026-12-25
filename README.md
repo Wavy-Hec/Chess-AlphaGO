@@ -1,6 +1,7 @@
-# Chess-AlphaGO
+# Zero to Checkmate
 
-Play 5×5 chess against a neural network that learned by playing itself, and see what it was thinking.
+Play chess against a neural network that started from zero and learned by playing itself, and see what
+it was thinking. The project begins on a 5×5 board, and full 8×8 chess is next.
 
 Made by [Hector Lugo](https://github.com/Wavy-Hec).
 
@@ -18,16 +19,17 @@ Here you get one after every move.
 You need [conda](https://docs.conda.io/projects/conda/en/stable/user-guide/install/index.html).
 
 ```bash
-git clone https://github.com/Wavy-Hec/Chess-AlphaGO.git
-cd Chess-AlphaGO
+git clone https://github.com/Wavy-Hec/zero-to-checkmate.git
+cd zero-to-checkmate
 conda env create -f environment-pgx.yml
 conda activate pgx
 cd src
 uvicorn play.server:app
 ```
 
-Then open <http://127.0.0.1:8000>. Click or drag a piece, or use the arrow keys and Enter. The pieces
-move as in full chess, but there is no castling and pawns never move two squares.
+Then open <http://127.0.0.1:8000>. Click or drag a piece, or use the arrow keys and Enter. You play on
+a 5×5 board. The pieces move as in full chess, but there is no castling and pawns never move two
+squares.
 
 *New game* sets how many times the network looks ahead before each move, each time at one more
 position. More makes it stronger, and slower.
@@ -42,7 +44,7 @@ one of these from `src/`:
 | full 8×8 chess, untrained | `CHESS_BOARD=8 uvicorn play.server:app` |
 | in the terminal | `python -m play.cli_play` (add `--help` for the options) |
 
-## Why 5×5
+## Why start with 5×5
 
 One GPU is not enough to train a strong player of full chess, but 5×5 chess is small enough to try.
 This game, Gardner's minichess, was [solved in 2013](https://arxiv.org/abs/1307.7118): with perfect
