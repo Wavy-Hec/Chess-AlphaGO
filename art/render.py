@@ -32,7 +32,7 @@ THICKNESS = 16  # mm, of the board
 ANGLE = 55  # degrees above the table. page.css has to know it too (--tilt is its sine).
 QUALITY = 80  # of the saved files, out of 100
 
-# The position in docs/page.jpg, so that both pictures in the README show the same game.
+# The position at the end of docs/game.webp, so that the README shows the same game twice.
 # White's pieces are upper case.
 POSITION = {
     "a5": "r", "b5": "n", "d5": "q", "e5": "k",
